@@ -24,7 +24,7 @@ const T = { tenant: true };
 
 /* ------------------------------------------------------------------ sistema */
 
-api.get('/api/me', ctx => ({ ...ctx.user, version: config.VERSION, demo: config.DEMO }));
+api.get('/api/me', ctx => ({ email: ctx.user.email, name: ctx.user.name, provider: ctx.user.provider, version: config.VERSION, demo: config.DEMO }));
 api.get('/api/version', () => ({ version: config.VERSION }));
 api.get('/api/update/check', async ctx => updater.check(ctx.query.get('force') === '1'));
 api.post('/api/update/apply', async ctx => updater.apply(String(ctx.body.tag || ''), ctx.user.email));

@@ -141,7 +141,7 @@ async function loadTenants() {
   S.tenants = (await api('GET', '/api/tenants')) || [];
   const sel = $('#tenantSelect');
   sel.innerHTML = S.tenants.length
-    ? S.tenants.map(t => `<option value="${t.id}">${esc(t.name)}${t.demo ? ' (demo)' : ''}</option>`).join('')
+    ? S.tenants.map(t => `<option value="${t.id}">${esc(t.name)}${t.demo && !/demo/i.test(t.name) ? ' (demo)' : ''}</option>`).join('')
     : '<option value="">Nessun tenant</option>';
   renderTenantList();
   $('#noTenantBanner').classList.toggle('hidden', S.tenants.length > 0);

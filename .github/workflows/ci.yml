@@ -46,19 +46,20 @@ jobs:
           echo "$out"
           echo "$out" | grep -q '^@@{.*"ok":true'
 
-      - name: Test API
-        run: node tests/e2e/api-smoke.mjs
-        env:
-          BASE: http://localhost:8080
-          PASSWORD: ci-password-123
-
-      - name: Screenshot
+      # Gli screenshot vanno fatti prima del test API, che modifica i dati demo
+      - name: Screenshot e test dell'interfaccia
         working-directory: tests/e2e
         run: |
           npm init -y >/dev/null
           npm install --no-save --no-audit --no-fund playwright@1.49.1
           npx playwright install --with-deps chromium
           node screenshots.mjs
+        env:
+          BASE: http://localhost:8080
+          PASSWORD: ci-password-123
+
+      - name: Test API
+        run: node tests/e2e/api-smoke.mjs
         env:
           BASE: http://localhost:8080
           PASSWORD: ci-password-123
