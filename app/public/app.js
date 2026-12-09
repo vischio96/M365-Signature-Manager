@@ -555,8 +555,9 @@ function renderOverview() {
     // altezza adattata al contenuto della firma
     frame.onload = () => {
       try {
-        const h = frame.contentDocument.documentElement.scrollHeight;
-        frame.style.height = Math.min(Math.max(h, 60), 520) + 'px';
+        // altezza reale del contenuto (body) + margini, non quella del riquadro
+        const h = frame.contentDocument.body.scrollHeight + 30;
+        frame.style.height = Math.min(Math.max(h, 50), 520) + 'px';
       } catch { /* ignore */ }
     };
     setPreview(frame, u.sig.state === 'yes' ? u.sig.html : '<p style="color:#999;font-family:Arial">(nessuna firma impostata)</p>');

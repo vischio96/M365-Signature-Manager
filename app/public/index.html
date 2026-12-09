@@ -68,11 +68,6 @@
               <option value="UserMailbox">Utenti</option>
               <option value="SharedMailbox">Condivise</option>
             </select>
-            <select id="statusFilter" title="Utenti abilitati o esclusi dalla gestione delle firme">
-              <option value="enabled">Abilitati</option>
-              <option value="disabled">Disabilitati</option>
-              <option value="all">Tutti</option>
-            </select>
           </div>
           <div class="row">
             <select id="attrFilterName" title="Filtra per attributo"><option value="">Filtra per attributo…</option></select>
@@ -85,6 +80,12 @@
             <button id="btnClearSel" class="link">Deseleziona</button>
           </div>
           <div class="row small">
+            <select id="statusFilter" class="compact" title="Utenti abilitati o esclusi dalla gestione delle firme">
+              <option value="enabled">Solo abilitati</option>
+              <option value="disabled">Solo disabilitati</option>
+              <option value="all">Abilitati e disabilitati</option>
+            </select>
+            <span class="spacer"></span>
             <span class="muted">Selezionati:</span>
             <button id="btnDisableSel" class="link danger" title="Esclude le caselle selezionate da panoramica, invii massivi e pianificazioni">Disabilita</button>
             <button id="btnEnableSel" class="link" title="Riammette le caselle selezionate nella gestione delle firme">Abilita</button>
