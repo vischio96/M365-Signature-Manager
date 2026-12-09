@@ -1,0 +1,116 @@
+// Test di fumo delle API contro un container avviato con DEMO=true.
+// Uso: BASE=http://localhost:8080 PASSWORD=... node tests/e2e/api-smoke.mjs
+import assert from 'node:assert/strict';
+
+const BASE = process.env.BASE || 'http://localhost:8080';
+const PASSWORD = process.env.PASSWORD;
+let cookie = '';
+
+async function call(method, path, body, { raw = false, expect = 200 } = {}) {
+  const res = await fetch(BASE + path, {
+    method,
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch', Cookie: cookie },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const set = res.headers.get('set-cookie');
+  if (set) cookie = set.split(';')[0];
+  const text = await res.text();
+  assert.equal(res.status, expect, `${method} ${path} -> ${res.status} ${text.slice(0, 300)}`);
+  return raw ? text : (text ? JSON.parse(text) : null);
+}
+
+const step = async (name, fn) => {
+  process.stdout.write(`• ${name} … `);
+  await fn();
+  console.log('ok');
+};
+
+await step('healthz', async () => { const h = await call('GET', '/healthz'); assert.ok(h.version); });
+await step('API protetta senza login', async () => { await call('GET', '/api/me', undefined, { expect: 401 }); });
+await step('pagina principale reindirizza al login', async () => { await call('GET', '/', undefined, { raw: true, expect: 302 }); });
+await step('login errato', async () => { await call('POST', '/auth/local', { username: 'admin', password: 'sbagliata' }, { expect: 401 }); });
+await step('login locale', async () => { await call('POST', '/auth/local', { username: 'admin', password: PASSWORD }); });
+await step('POST senza header anti-CSRF rifiutato', async () => {
+  const r = await fetch(BASE + '/api/tenants', { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(r.status, 403);
+});
+
+let tid;
+let users;
+await step('tenant demo presente', async () => {
+  const t = await call('GET', '/api/tenants');
+  const demo = t.find(x => x.demo);
+  assert.ok(demo, 'tenant demo mancante');
+  tid = demo.id;
+});
+await step('utenti e attributi', async () => {
+  const r = await call('GET', `/api/t/${tid}/users`);
+  users = r.users;
+  assert.ok(users.length >= 10);
+  assert.ok(users[0].attributes.PrimarySmtpAddress);
+});
+await step('lettura e scrittura firma con storico', async () => {
+  const u = users.find(x => x.type === 'UserMailbox');
+  const sig = await call('GET', `/api/t/${tid}/signature?id=${encodeURIComponent(u.id)}`);
+  assert.ok('html' in sig);
+  const html = `<p>Test ${Date.now()}</p>`;
+  const r = await call('POST', `/api/t/${tid}/signature`, { id: u.id, html, autoAddSignature: true });
+  assert.equal(r.sig.html, html);
+  const h = await call('GET', `/api/t/${tid}/history?mailbox=${encodeURIComponent(u.id)}&action=signature`);
+  assert.ok(h.length >= 1);
+  const entry = await call('GET', `/api/t/${tid}/history/${h[0].id}`);
+  assert.equal(entry.new_value, html);
+});
+let tplId;
+await step('template CRUD', async () => {
+  const t = await call('POST', `/api/t/${tid}/templates`, { name: 'Smoke', html: '<b>{{NomeCompleto}}</b>' });
+  tplId = t.id;
+  const u = await call('PUT', `/api/t/${tid}/templates/${tplId}`, { name: 'Smoke 2', html: '<b>{{NomeCompleto}}</b> {{Ruolo}}' });
+  assert.equal(u.name, 'Smoke 2');
+});
+await step('placeholder', async () => {
+  const p = await call('GET', `/api/t/${tid}/placeholders`);
+  assert.ok(p.find(x => x.name === 'NomeCompleto'));
+  await call('PUT', `/api/t/${tid}/placeholders`, { placeholders: [...p, { name: 'Bad name!', expression: 'x' }] }, { expect: 400 });
+});
+await step('pianificazione: anteprima cron, creazione ed esecuzione', async () => {
+  const prev = await call('GET', '/api/cron/preview?expr=' + encodeURIComponent('0 2 * * *'));
+  assert.equal(prev.ok, true);
+  assert.equal(prev.next.length, 5);
+  const s = await call('POST', `/api/t/${tid}/schedules`, { templateId: tplId, name: 'Smoke', cron: '0 3 * * *', target: { mode: 'all' }, options: { refreshUsers: true, onlyChanged: true } });
+  await call('POST', `/api/t/${tid}/schedules/${s.id}/run`, {});
+  let done = null;
+  for (let i = 0; i < 40 && !done; i++) {
+    await new Promise(r => setTimeout(r, 500));
+    const list = await call('GET', `/api/t/${tid}/schedules?templateId=${tplId}`);
+    const cur = list.find(x => x.id === s.id);
+    if (cur.lastRun && !cur.running) done = cur;
+  }
+  assert.ok(done, 'la pianificazione non è terminata');
+  assert.equal(done.lastStatus, 'ok');
+  assert.ok(done.lastSummary.applied > 0);
+  const again = await call('POST', `/api/t/${tid}/schedules/${s.id}/run`, {});
+  assert.equal(again.started, true);
+});
+await step('creazione tenant reale (non configurato)', async () => {
+  const t = await call('POST', '/api/tenants', { name: 'Tenant di prova', organization: 'example.onmicrosoft.com', appId: '11111111-1111-1111-1111-111111111111' });
+  assert.equal(t.hasCert, false);
+  const c = await call('POST', `/api/tenants/${t.id}/certificate/generate`, {});
+  assert.equal(c.hasCert, true);
+  assert.match(c.certThumbprint, /^[0-9A-F]{40}$/);
+  const cer = await call('GET', `/api/tenants/${t.id}/certificate.cer`, undefined, { raw: true });
+  assert.match(cer, /BEGIN CERTIFICATE/);
+  await call('DELETE', `/api/tenants/${t.id}`);
+});
+await step('impostazioni e registro', async () => {
+  const s = await call('GET', '/api/settings');
+  assert.ok(s.microsoft.redirectUri.endsWith('/auth/callback/microsoft'));
+  const log = await call('GET', '/api/system-log');
+  assert.ok(Array.isArray(log));
+});
+await step('logout', async () => {
+  await call('POST', '/auth/logout', {});
+  await call('GET', '/api/me', undefined, { expect: 401 });
+});
+console.log('\nTutti i test API sono passati.');

@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Unit test
+        run: node --test "tests/unit/*.test.js"
+
+      - name: Controllo sintassi JavaScript
+        run: |
+          for f in $(git ls-files 'app/*.js' 'app/**/*.js' 'tests/**/*.js'); do node --check "$f"; done
+          for f in $(git ls-files 'tests/**/*.mjs'); do node --check "$f"; done
+
+      - name: Build immagine Docker
+        run: docker build -t msm:ci .
+
+      - name: Avvio container (demo)
+        run: |
+          docker run -d --name msm -p 8080:8080 -e DEMO=true -e ADMIN_PASSWORD=ci-password-123 -e TZ=Europe/Rome msm:ci
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8080/healthz; then echo; break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:8080/healthz
+
+      - name: Worker PowerShell (protocollo e modulo Exchange)
+        run: |
+          out=$(echo '{"id":1,"cmd":"ping"}' | docker exec -i msm pwsh -NoLogo -NoProfile -File /app/app/ps/worker.ps1)
+          echo "$out"
+          echo "$out" | grep -q '^@@{.*"ok":true'
+
+      - name: Test API
+        run: node tests/e2e/api-smoke.mjs
+        env:
+          BASE: http://localhost:8080
+          PASSWORD: ci-password-123
+
+      - name: Screenshot
+        working-directory: tests/e2e
+        run: |
+          npm init -y >/dev/null
+          npm install --no-save --no-audit --no-fund playwright@1.49.1
+          npx playwright install --with-deps chromium
+          node screenshots.mjs
+        env:
+          BASE: http://localhost:8080
+          PASSWORD: ci-password-123
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: tests/e2e/out/
+          if-no-files-found: ignore
+
+      - name: Log del container
+        if: always()
+        run: docker logs msm

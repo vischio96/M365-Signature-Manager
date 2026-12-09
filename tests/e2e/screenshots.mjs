@@ -1,0 +1,99 @@
+// Genera gli screenshot della documentazione contro un container avviato con DEMO=true.
+// Uso: BASE=http://localhost:8080 PASSWORD=... node screenshots.mjs
+import fs from 'node:fs';
+import { chromium } from 'playwright';
+
+const BASE = process.env.BASE || 'http://localhost:8080';
+const PASSWORD = process.env.PASSWORD;
+const OUT = new URL('./out/', import.meta.url).pathname;
+fs.mkdirSync(OUT, { recursive: true });
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, locale: 'it-IT', timezoneId: 'Europe/Rome' });
+page.on('dialog', d => d.accept());
+page.on('pageerror', e => { console.error('Errore JS nella pagina:', e.message); process.exitCode = 1; });
+
+const shot = async (name, wait = 700) => {
+  await page.waitForTimeout(wait);
+  await page.screenshot({ path: `${OUT}${name}.png` });
+  console.log('screenshot', name);
+};
+const closeUpdateDialog = async () => {
+  if (await page.locator('#dlgUpdate[open]').count()) await page.click('#upClose');
+};
+const tab = async name => { await page.click(`.tabs button[data-tab=${name}]`); await page.waitForTimeout(400); };
+
+// ---- login
+await page.goto(`${BASE}/login`);
+await page.waitForSelector('#localForm:not(.hidden)');
+await shot('01-login');
+await page.fill('#lgPwd', PASSWORD);
+await page.click('#localForm button[type=submit]');
+await page.waitForSelector('#userList li[data-id]');
+await closeUpdateDialog();
+
+// ---- utenti: editor HTML + anteprima + attributi
+await page.click('#userList li[data-id] >> nth=0');
+await page.waitForSelector('#userDetail:not(.hidden)');
+await page.click('#userList li[data-id] >> nth=2 >> input[type=checkbox]');
+await page.click('#userList li[data-id] >> nth=3 >> input[type=checkbox]');
+await shot('02-utenti', 1200);
+
+// ---- editor visuale con barra di formattazione e pannello link
+await page.click('#udVisual');
+await page.waitForTimeout(900);
+await page.frameLocator('#udPreview').locator('a').first().click();
+await page.waitForSelector('#tab-users .props:not(.hidden)');
+await shot('03-editor-visuale');
+await page.click('#tab-users .props [data-x]');
+await page.click('#tab-users [data-t=grid]');
+await page.frameLocator('#udPreview').locator('td').first().click();
+await page.click('#tab-users .rt-bar [data-t=table]');
+await shot('04-editor-tabelle');
+await page.click('#tab-users .props [data-x]');
+await page.click('#udVisual');
+
+// ---- panoramica
+await tab('overview');
+await shot('05-panoramica', 1500);
+
+// ---- template con anteprima su utente reale e invio massivo
+await tab('templates');
+await page.click('#tplList li[data-id] >> nth=0');
+await page.waitForSelector('#tplDetail:not(.hidden)');
+await page.click('#tplNextU');
+await shot('06-template', 1200);
+await page.locator('#schedBody').scrollIntoViewIfNeeded();
+await shot('07-pianificazioni');
+await page.click('#schedBody [data-act=edit] >> nth=0');
+await page.waitForSelector('#dlgSchedule[open]');
+await shot('08-pianificazione-modifica');
+await page.click('#scCancel');
+
+// ---- placeholder
+await tab('placeholders');
+await shot('09-placeholder');
+
+// ---- storico
+await tab('history');
+await page.waitForSelector('#hsBody tr[data-id]');
+await shot('10-storico');
+await page.locator('#hsBody tr[data-id]', { hasText: 'Firma impostata' }).first().click();
+await page.waitForSelector('#dlgHistory[open]');
+await shot('11-storico-dettaglio', 1200);
+await page.click('#hdClose');
+await page.locator('#hsBody tr[data-id]', { hasText: 'Attributi utente modificati' }).first().click();
+await page.waitForSelector('#dlgHistory[open]');
+await shot('12-storico-attributi');
+await page.click('#hdClose');
+
+// ---- tenant
+await tab('tenants');
+await page.click('#tnNew');
+await shot('13-tenant');
+
+// ---- impostazioni
+await tab('settings');
+await shot('14-impostazioni', 1000);
+
+await browser.close();

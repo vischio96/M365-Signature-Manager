@@ -1,0 +1,24 @@
+# Dati locali, database, segreti
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.app_secret
+*.pfx
+*.p12
+
+# Versione locale precedente (non distribuita)
+_legacy-local/
+
+# Strumenti
+node_modules/
+tests/e2e/out/
+tests/e2e/node_modules/
+tests/e2e/package*.json
+.vscode/
+.idea/
+.claude/
+*.log
+Thumbs.db
+.DS_Store

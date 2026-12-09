@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accesso · M365 Signature Manager</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="login-page">
+  <main class="login-box">
+    <div class="login-brand">✉</div>
+    <h1>M365 Signature Manager</h1>
+    <p class="muted">Gestione centralizzata delle firme di Outlook</p>
+    <div id="loginError" class="banner error hidden"></div>
+    <div id="oauthButtons" class="oauth"></div>
+    <div id="divider" class="divider hidden"><span>oppure</span></div>
+    <form id="localForm" class="form hidden" autocomplete="on">
+      <label>Utente<input id="lgUser" name="username" value="admin" autocomplete="username"></label>
+      <label>Password<input id="lgPwd" name="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary" type="submit">Accedi</button>
+    </form>
+    <p id="demoHint" class="small muted hidden">Modalità dimostrativa attiva.</p>
+  </main>
+  <script src="login.js"></script>
+</body>
+</html>

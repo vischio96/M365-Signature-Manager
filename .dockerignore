@@ -1,0 +1,11 @@
+.git
+.github
+.claude
+data
+_legacy-local
+docs
+tests
+*.md
+.env
+.env.*
+!.env.example

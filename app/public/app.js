@@ -1,0 +1,1547 @@
+'use strict';
+/* global SigEngine, makeEditor, makePreview, setPreview, imageIssues, $, $$, esc, debounce, toast */
+
+/* =========================================================================
+   Stato e utility
+   ========================================================================= */
+const S = {
+  me: null,
+  tenants: [],
+  tenantId: null,
+  users: [],
+  byId: new Map(),
+  visible: [],
+  attrNames: [],
+  selected: new Set(),
+  currentUser: null,
+  udOriginal: '',
+  templates: [],
+  currentTpl: null,
+  tplOriginal: '',
+  tplUserId: null,
+  placeholders: [],
+  schedules: [],
+  roaming: false,
+  scanning: false,
+  stopScan: false,
+  bulkRunning: false,
+  stopBulk: false,
+  historyRows: [],
+  update: null,
+};
+
+const SIG_LABEL = { yes: 'Firma impostata', no: 'Nessuna firma', unknown: 'Non verificata', error: 'Errore di lettura' };
+const ACTION_LABELS = {
+  'signature.set': 'Firma impostata', 'signature.clear': 'Firma rimossa', 'signature.detected': 'Modifica esterna rilevata',
+  'user.attributes': 'Attributi utente modificati', 'user.added': 'Casella aggiunta', 'user.removed': 'Casella rimossa',
+  'users.sync': 'Sincronizzazione utenti', 'template.created': 'Template creato', 'template.saved': 'Template modificato',
+  'template.deleted': 'Template eliminato', 'placeholders.saved': 'Placeholder modificati', 'schedule.created': 'Pianificazione creata',
+  'schedule.updated': 'Pianificazione modificata', 'schedule.deleted': 'Pianificazione eliminata', 'schedule.run': 'Pianificazione eseguita',
+  'tenant.created': 'Tenant creato', 'tenant.updated': 'Tenant modificato', 'tenant.deleted': 'Tenant eliminato',
+  'tenant.certificate': 'Certificato impostato', 'tenant.roaming': 'Roaming signatures', 'auth.login': 'Accesso',
+  'auth.denied': 'Accesso negato', 'settings.auth': 'Impostazioni di accesso', 'settings.password': 'Password admin cambiata',
+  'appuser.disabled': 'Utente app disabilitato', 'appuser.enabled': 'Utente app riabilitato', 'app.update': 'Aggiornamento applicazione',
+};
+const SOURCE_LABELS = { manual: 'Manuale', bulk: 'Massivo', schedule: 'Pianificato', sync: 'Sincronizzazione', scan: 'Scansione', system: 'Sistema', settings: 'Impostazioni', auth: 'Accesso' };
+const DAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
+
+const fmtDate = iso => (iso ? new Date(iso).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+const userLabel = u => `${u.displayName} — ${u.id}`;
+
+function busy(on, text = 'Attendere…') {
+  $('#busyText').textContent = text;
+  $('#busy').classList.toggle('hidden', !on);
+}
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 401) { location.href = '/login'; throw new Error('Sessione scaduta'); }
+  const txt = await res.text();
+  let data = null;
+  try { data = txt ? JSON.parse(txt) : null; } catch { data = { error: txt }; }
+  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  return data;
+}
+
+function tapi(method, path, body) {
+  if (!S.tenantId) return Promise.reject(new Error('Nessun tenant selezionato'));
+  return api(method, `/api/t/${S.tenantId}${path}`, body);
+}
+
+function progress(sel) {
+  const el = $(sel);
+  el.classList.remove('hidden');
+  const set = (i, n) => {
+    el.querySelector('.bar').style.width = (n ? (i / n) * 100 : 0) + '%';
+    el.querySelector('span').textContent = `${i} / ${n}`;
+  };
+  set(0, 0);
+  return set;
+}
+
+function downloadFile(content, filename, type) {
+  const blob = new Blob([content], { type });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename.replace(/[\\/:*?"<>|]+/g, '_');
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+function downloadHtml(fragment, filename, title) {
+  const full = /<html[\s>]/i.test(fragment)
+    ? fragment
+    : `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>${esc(title)}</title>\n</head>\n<body>\n${fragment}\n</body>\n</html>\n`;
+  downloadFile(full, filename, 'text/html;charset=utf-8');
+}
+
+const renderTpl = (tpl, user, opt) => SigEngine.render(tpl, user, S.placeholders, opt);
+const resolveValue = (user, name) => SigEngine.resolveValue(user, name, S.placeholders);
+const attrValue = (user, name) => SigEngine.attrValue(user, name);
+const htmlToText = html => SigEngine.htmlToText(html);
+const placeholderNames = () => ({ custom: S.placeholders.map(p => p.name).filter(Boolean), attrs: S.attrNames });
+
+/** Markdown essenziale per i changelog delle release. */
+function miniMarkdown(md) {
+  const lines = esc(md || '').split(/\r?\n/);
+  let html = '';
+  let inList = false;
+  for (const raw of lines) {
+    const line = raw.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+    if (/^\s*[-*] /.test(raw)) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${line.replace(/^\s*[-*] /, '')}</li>`;
+      continue;
+    }
+    if (inList) { html += '</ul>'; inList = false; }
+    const h = raw.match(/^(#{1,4}) /);
+    if (h) html += `<h4>${line.replace(/^#{1,4} /, '')}</h4>`;
+    else if (line.trim()) html += `<p>${line}</p>`;
+  }
+  if (inList) html += '</ul>';
+  return html;
+}
+
+let edUser;
+let edTpl;
+let pvUser;
+let pvTpl;
+
+/* =========================================================================
+   Tenant attivo
+   ========================================================================= */
+async function loadTenants() {
+  S.tenants = (await api('GET', '/api/tenants')) || [];
+  const sel = $('#tenantSelect');
+  sel.innerHTML = S.tenants.length
+    ? S.tenants.map(t => `<option value="${t.id}">${esc(t.name)}${t.demo ? ' (demo)' : ''}</option>`).join('')
+    : '<option value="">Nessun tenant</option>';
+  renderTenantList();
+  $('#noTenantBanner').classList.toggle('hidden', S.tenants.length > 0);
+  if (S.tenantId && S.tenants.some(t => t.id === S.tenantId)) { sel.value = S.tenantId; return; }
+  let saved = null;
+  try { saved = Number(localStorage.getItem('msm-tenant')); } catch { /* storage non disponibile */ }
+  const pick = S.tenants.find(t => t.id === saved) || S.tenants[0];
+  if (pick) await selectTenant(pick.id);
+  else resetTenantData();
+}
+
+function currentTenant() {
+  return S.tenants.find(t => t.id === S.tenantId) || null;
+}
+
+function resetTenantData() {
+  S.users = []; S.byId = new Map(); S.visible = []; S.selected = new Set(); S.currentUser = null; S.attrNames = [];
+  S.templates = []; S.currentTpl = null; S.tplOriginal = ''; S.tplUserId = null; S.placeholders = []; S.schedules = [];
+  S.historyRows = [];
+  $('#userDetail').classList.add('hidden');
+  $('#userEmpty').classList.remove('hidden');
+  $('#tplDetail').classList.add('hidden');
+  $('#tplEmpty').classList.remove('hidden');
+  $('#roamingBanner').classList.add('hidden');
+  $('#roamingBadge').classList.add('hidden');
+  $('#tenantErrorBanner').classList.add('hidden');
+  renderUserList(); renderOverview(); renderTemplateList(); renderChips(); renderPhTable(); fillUserSelects();
+}
+
+async function selectTenant(id) {
+  if ((isUserDirty() || tplDirty()) && !confirm('Ci sono modifiche non salvate. Cambiare tenant e abbandonarle?')) {
+    $('#tenantSelect').value = S.tenantId;
+    return;
+  }
+  S.tenantId = Number(id);
+  try { localStorage.setItem('msm-tenant', String(S.tenantId)); } catch { /* ignore */ }
+  $('#tenantSelect').value = S.tenantId;
+  S.currentUser = null;
+  S.currentTpl = null;
+  resetTenantData();
+  await Promise.all([loadPlaceholders(), loadTemplates()]);
+  await loadUsers(false);
+  loadOrgConfig();
+  if ($('#tab-history').classList.contains('active')) loadHistory(true);
+}
+
+async function loadOrgConfig() {
+  const tid = S.tenantId;
+  const t = currentTenant();
+  if (t && !t.demo && (!t.hasCert || !t.appId || !t.organization)) return;
+  try {
+    const c = await tapi('GET', '/orgconfig');
+    if (tid !== S.tenantId) return;
+    S.roaming = !c.postponeRoaming;
+    const b = $('#roamingBadge');
+    b.classList.remove('hidden');
+    b.textContent = c.postponeRoaming ? 'Roaming: posticipate' : 'Roaming: attive';
+    b.className = 'badge ' + (c.postponeRoaming ? 'ok' : 'warn');
+    b.title = c.postponeRoaming ? 'Roaming signatures posticipate (clic per riattivarle)' : 'Roaming signatures attive (clic per posticiparle)';
+    $('#roamingBanner').classList.toggle('hidden', !S.roaming);
+    $('#tenantErrorBanner').classList.add('hidden');
+    renderUserList();
+  } catch (e) {
+    if (tid !== S.tenantId) return;
+    showTenantError(e.message);
+  }
+}
+
+function showTenantError(msg) {
+  $('#tenantErrorText').textContent = msg;
+  $('#tenantErrorBanner').classList.remove('hidden');
+}
+
+/* =========================================================================
+   Utenti
+   ========================================================================= */
+async function loadUsers(refresh) {
+  if (!S.tenantId) return;
+  const tid = S.tenantId;
+  const t = currentTenant();
+  if (t && !t.demo && (!t.hasCert || !t.appId || !t.organization)) {
+    showTenantError('Tenant non ancora configurato: completa dominio, Application ID e certificato nella scheda Tenant.');
+    return;
+  }
+  busy(true, refresh ? 'Lettura di utenti e attributi dal tenant… (può richiedere qualche minuto)' : 'Caricamento utenti…');
+  try {
+    const r = await tapi('GET', '/users' + (refresh ? '?refresh=1' : ''));
+    if (tid !== S.tenantId) return;
+    S.users = r.users || [];
+    S.byId = new Map(S.users.map(u => [u.id, u]));
+    const names = new Set();
+    S.users.forEach(u => Object.keys(u.attributes || {}).forEach(k => names.add(k)));
+    S.attrNames = [...names].sort((a, b) => a.localeCompare(b));
+    for (const id of [...S.selected]) if (!S.byId.has(id)) S.selected.delete(id);
+    const sel = $('#attrFilterName');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">Filtra per attributo…</option>' + S.attrNames.map(n => `<option>${esc(n)}</option>`).join('');
+    sel.value = cur;
+    $('#attrNamesList').innerHTML = S.attrNames.map(n => `<option value="${esc(n)}">`).join('');
+    $('#usersSyncedAt').textContent = r.syncedAt ? `Utenti aggiornati: ${fmtDate(r.syncedAt)}` : '';
+    $('#tenantErrorBanner').classList.add('hidden');
+    renderUserList();
+    fillUserSelects();
+    renderChips();
+    renderPhTable();
+    renderOverview();
+    if (S.currentUser && S.byId.has(S.currentUser)) renderAttrTable();
+    if (refresh) toast(`${S.users.length} caselle sincronizzate`, 'ok');
+  } catch (e) {
+    if (tid === S.tenantId) {
+      showTenantError(e.message);
+      toast('Errore lettura utenti: ' + e.message, 'error');
+    }
+  } finally {
+    busy(false);
+  }
+}
+
+const sigState = u => (u && u.sig ? u.sig.state : 'unknown');
+const sigLabel = st => (st === 'no' && S.roaming ? 'Nessuna firma classica (con le roaming signatures attive le firme create in Outlook non sono leggibili)' : SIG_LABEL[st]);
+
+function filteredUsers() {
+  const q = $('#userSearch').value.trim().toLowerCase();
+  const sf = $('#sigFilter').value;
+  const tf = $('#typeFilter').value;
+  const an = $('#attrFilterName').value;
+  const av = $('#attrFilterValue').value.trim().toLowerCase();
+  return S.users.filter(u => {
+    if (q && !(`${u.displayName} ${u.id} ${u.upn}`.toLowerCase().includes(q))) return false;
+    if (tf !== 'all' && u.type !== tf) return false;
+    if (sf !== 'all' && sigState(u) !== sf) return false;
+    if (an) {
+      const v = attrValue(u, an).toLowerCase();
+      if (av ? !v.includes(av) : !v) return false;
+    }
+    return true;
+  });
+}
+
+function renderUserList() {
+  const list = filteredUsers();
+  S.visible = list;
+  $('#userList').innerHTML = list.map(u => {
+    const st = sigState(u);
+    return `<li data-id="${esc(u.id)}" class="${S.currentUser === u.id ? 'active' : ''}">
+      <input type="checkbox" ${S.selected.has(u.id) ? 'checked' : ''} title="Seleziona per invio massivo e pianificazioni">
+      <div class="u-main"><div class="u-name">${esc(u.displayName)}</div><div class="u-mail">${esc(u.id)}</div></div>
+      ${u.type === 'SharedMailbox' ? '<span class="tag">Condivisa</span>' : ''}
+      <span class="dot ${st}" title="${esc(sigLabel(st))}"></span>
+    </li>`;
+  }).join('') || `<li class="muted">${S.tenantId ? 'Nessuna casella corrisponde ai filtri' : 'Seleziona o crea un tenant'}</li>`;
+  updateCounts();
+}
+
+function updateCounts() {
+  $('#userCount').textContent = `${S.visible.length} di ${S.users.length} · ${S.selected.size} selezionati`;
+  $('#cntSel').textContent = S.selected.size;
+  $('#cntFil').textContent = S.visible.length;
+  $('#cntAll').textContent = S.users.length;
+}
+
+function updateDot(id) {
+  const li = $(`#userList li[data-id="${CSS.escape(id)}"]`);
+  if (!li) return;
+  const st = sigState(S.byId.get(id));
+  const dot = li.querySelector('.dot');
+  dot.className = 'dot ' + st;
+  dot.title = sigLabel(st);
+}
+
+function isUserDirty() {
+  return !!S.currentUser && !!edUser && edUser.get() !== S.udOriginal;
+}
+
+async function selectUser(id) {
+  if (S.currentUser && S.currentUser !== id && isUserDirty() &&
+      !confirm('La firma in modifica non è stata caricata sull\'utente. Abbandonare le modifiche?')) return;
+  const u = S.byId.get(id);
+  if (!u) return;
+  S.currentUser = id;
+  $$('#userList li').forEach(li => li.classList.toggle('active', li.dataset.id === id));
+  $('#userEmpty').classList.add('hidden');
+  $('#userDetail').classList.remove('hidden');
+  $('#udName').textContent = u.displayName;
+  $('#udMail').textContent = `${u.id} · ${u.type === 'SharedMailbox' ? 'Casella condivisa' : 'Utente'}${u.upn && u.upn.toLowerCase() !== u.id.toLowerCase() ? ' · UPN ' + u.upn : ''}`;
+  $('#attrSearch').value = '';
+  renderAttrTable();
+  edUser.refresh();
+  loadVersions(id);
+  if (u.sig.state === 'yes' || u.sig.state === 'no') {
+    applySigToEditor(u.sig);
+    return;
+  }
+  edUser.set('');
+  S.udOriginal = '';
+  $('#udState').textContent = '· lettura firma…';
+  pvUser.render(true);
+  try {
+    const sig = await loadSignature(id);
+    if (S.currentUser === id) applySigToEditor(sig);
+  } catch (e) {
+    if (S.currentUser === id) $('#udState').textContent = '· errore di lettura';
+    toast('Errore lettura firma: ' + e.message, 'error');
+  }
+}
+
+function applySigToEditor(sig) {
+  edUser.set(sig.html || '');
+  S.udOriginal = edUser.get();
+  $('#udAutoNew').checked = !!sig.autoAddSignature;
+  $('#udAutoReply').checked = !!sig.autoAddSignatureOnReply;
+  $('#udState').textContent = sig.state === 'yes' ? `· letta ${fmtDate(sig.checkedAt)}` : (S.roaming ? '· nessuna firma classica (roaming attive)' : '· nessuna firma impostata');
+  pvUser.render(true);
+}
+
+async function loadSignature(id) {
+  const u = S.byId.get(id);
+  try {
+    const sig = await tapi('GET', '/signature?id=' + encodeURIComponent(id));
+    if (u) u.sig = sig;
+    updateDot(id);
+    return sig;
+  } catch (e) {
+    if (u) u.sig = { ...u.sig, state: 'error', error: e.message };
+    updateDot(id);
+    throw e;
+  }
+}
+
+async function loadVersions(id) {
+  const sel = $('#udVersions');
+  sel.innerHTML = '<option value="">Versioni precedenti…</option>';
+  try {
+    const rows = await tapi('GET', `/history?mailbox=${encodeURIComponent(id)}&action=signature&limit=50`);
+    if (S.currentUser !== id) return;
+    const ok = rows.filter(r => r.success && r.has_values);
+    sel.innerHTML = `<option value="">${ok.length ? 'Versioni precedenti…' : 'Nessuna versione nello storico'}</option>` +
+      ok.map(r => `<option value="${r.id}">${esc(fmtDate(r.ts))} · ${esc(ACTION_LABELS[r.action] || r.action)} · ${esc(r.actor || '')}</option>`).join('');
+  } catch { /* ignore */ }
+}
+
+const updateUserPreview = debounce(() => pvUser && pvUser.render(), 200);
+
+function renderAttrTable() {
+  const u = S.byId.get(S.currentUser);
+  if (!u) return;
+  const q = $('#attrSearch').value.trim().toLowerCase();
+  const match = (k, v) => !q || k.toLowerCase().includes(q) || String(v).toLowerCase().includes(q);
+  const rows = [];
+  const phRows = S.placeholders.filter(p => p.name).map(p => [p.name, resolveValue(u, p.name)]).filter(([k, v]) => match(k, v));
+  if (phRows.length) {
+    rows.push('<tr class="group"><td colspan="2">Placeholder personalizzati</td></tr>');
+    phRows.forEach(([k, v]) => rows.push(`<tr><td class="an custom" data-ph="${esc(k)}">{{${esc(k)}}}</td><td>${v ? esc(v) : '<span class="muted">(vuoto)</span>'}</td></tr>`));
+  }
+  const attrRows = Object.entries(u.attributes || {}).filter(([k, v]) => match(k, v));
+  rows.push(`<tr class="group"><td colspan="2">Attributi compilati (${Object.keys(u.attributes || {}).length})</td></tr>`);
+  attrRows.forEach(([k, v]) => rows.push(`<tr><td class="an" data-ph="${esc(k)}">${esc(k)}</td><td>${esc(v)}</td></tr>`));
+  $('#attrTable').innerHTML = rows.join('');
+}
+
+function saveWarnings(sampleHtml) {
+  let w = '';
+  const imgs = imageIssues(sampleHtml);
+  if (imgs.length) w += `\n\n⚠ ${imgs.length} immagini potrebbero non essere visibili ai destinatari:\n` + [...new Set(imgs.map(i => '• ' + i.reason))].join('\n');
+  if (S.roaming) w += '\n\n⚠ Le roaming signatures sono attive: Outlook sul web e il nuovo Outlook ignoreranno questa firma finché non le posticipi.';
+  return w;
+}
+
+async function saveUserSignature(clear = false) {
+  const u = S.byId.get(S.currentUser);
+  if (!u) return;
+  pvUser.syncNow();
+  const html = clear ? '' : renderTpl(edUser.get(), u).html;
+  let msg = clear ? `Rimuovere la firma di ${u.displayName}?` : `Caricare la firma su ${u.displayName} (${u.id})?\nLa versione attuale resta nello storico.`;
+  msg += saveWarnings(html);
+  if (!confirm(msg)) return;
+  busy(true, 'Caricamento firma…');
+  try {
+    const r = await tapi('POST', '/signature', {
+      id: u.id,
+      html,
+      text: clear ? '' : ($('#udSetText').checked ? htmlToText(html) : undefined),
+      autoAddSignature: $('#udAutoNew').checked,
+      autoAddSignatureOnReply: $('#udAutoReply').checked,
+      source: 'manual',
+    });
+    u.sig = r.sig;
+    updateDot(u.id);
+    applySigToEditor(r.sig);
+    loadVersions(u.id);
+    toast(`Firma aggiornata per ${u.displayName}`, 'ok');
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  } finally {
+    busy(false);
+  }
+}
+
+async function scanSignatures(list, progSel, btn) {
+  if (S.scanning) { S.stopScan = true; return; }
+  if (!list.length) { toast('Nessuna casella da scansionare'); return; }
+  S.scanning = true;
+  S.stopScan = false;
+  const oldText = btn.textContent;
+  btn.textContent = 'Interrompi';
+  const set = progress(progSel);
+  let i = 0;
+  let errors = 0;
+  const tid = S.tenantId;
+  for (const u of list) {
+    if (S.stopScan || tid !== S.tenantId) break;
+    try { await loadSignature(u.id); } catch { errors++; }
+    set(++i, list.length);
+  }
+  S.scanning = false;
+  btn.textContent = oldText;
+  setTimeout(() => $(progSel).classList.add('hidden'), 1500);
+  renderUserList();
+  renderOverview();
+  toast(`Scansione ${S.stopScan ? 'interrotta' : 'completata'}: ${i} caselle${errors ? `, ${errors} errori` : ''}`, errors ? 'error' : 'ok');
+}
+
+/* =========================================================================
+   Panoramica
+   ========================================================================= */
+function renderOverview() {
+  const showEmpty = $('#ovShowEmpty').checked;
+  const q = $('#ovSearch').value.trim().toLowerCase();
+  const scanned = S.users.filter(u => sigState(u) !== 'unknown').length;
+  const withSig = S.users.filter(u => sigState(u) === 'yes').length;
+  $('#ovInfo').textContent = `${scanned} di ${S.users.length} caselle verificate · ${withSig} con firma impostata`;
+  if (!$('#tab-overview').classList.contains('active')) return;
+  const items = S.users.filter(u => {
+    const st = sigState(u);
+    if (st === 'unknown' || st === 'error') return false;
+    if (st === 'no' && !showEmpty) return false;
+    return !q || `${u.displayName} ${u.id}`.toLowerCase().includes(q);
+  });
+  const grid = $('#ovGrid');
+  grid.innerHTML = items.map(u => `<div class="sigcard" data-id="${esc(u.id)}">
+      <div class="sc-head"><div><b>${esc(u.displayName)}</b><span class="muted small">${esc(u.id)}</span></div>
+      <button class="btn small" data-edit>Modifica</button></div>
+      <iframe sandbox loading="lazy" title="Firma di ${esc(u.displayName)}"></iframe>
+    </div>`).join('') || `<div class="empty">${scanned ? 'Nessuna firma da mostrare.' : 'Nessuna casella verificata. Premi “Scansiona tutte le caselle”.'}</div>`;
+  $$('.sigcard', grid).forEach(card => {
+    const u = S.byId.get(card.dataset.id);
+    setPreview(card.querySelector('iframe'), u.sig.state === 'yes' ? u.sig.html : '<p style="color:#999;font-family:Arial">(nessuna firma impostata)</p>');
+  });
+}
+
+/* =========================================================================
+   Template
+   ========================================================================= */
+async function loadTemplates() {
+  try { S.templates = (await tapi('GET', '/templates')) || []; } catch (e) { toast('Errore lettura template: ' + e.message, 'error'); }
+  renderTemplateList();
+  $('#udTemplate').innerHTML = '<option value="">Carica da template…</option>' + S.templates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+}
+
+function renderTemplateList() {
+  const cur = S.currentTpl && S.currentTpl.id;
+  $('#tplList').innerHTML = S.templates.map(t => `<li data-id="${t.id}" class="${cur === t.id ? 'active' : ''}">
+    <div class="u-main"><div class="u-name">${esc(t.name)}</div><div class="u-mail">Modificato ${esc(fmtDate(t.updatedAt))}${t.updatedBy ? ' · ' + esc(t.updatedBy) : ''}</div></div></li>`).join('') ||
+    `<li class="muted">${S.tenantId ? 'Nessun template' : 'Seleziona un tenant'}</li>`;
+}
+
+function tplDirty() {
+  return !!S.currentTpl && !!edTpl && (edTpl.get() !== S.tplOriginal || $('#tplName').value !== S.currentTpl.name);
+}
+
+function openTemplate(t) {
+  if (tplDirty() && !confirm('Il template corrente ha modifiche non salvate. Abbandonarle?')) return;
+  S.currentTpl = { ...t };
+  $('#tplEmpty').classList.add('hidden');
+  $('#tplDetail').classList.remove('hidden');
+  $('#tplName').value = t.name;
+  edTpl.set(t.html);
+  S.tplOriginal = edTpl.get();
+  edTpl.refresh();
+  renderTemplateList();
+  pvTpl.render(true);
+  loadSchedules();
+}
+
+async function saveTemplate() {
+  const name = $('#tplName').value.trim();
+  if (!name) { toast('Inserisci un nome per il template', 'error'); return; }
+  pvTpl.syncNow();
+  try {
+    const body = { name, html: edTpl.get() };
+    const saved = S.currentTpl.id ? await tapi('PUT', `/templates/${S.currentTpl.id}`, body) : await tapi('POST', '/templates', body);
+    S.currentTpl = saved;
+    S.tplOriginal = edTpl.get();
+    await loadTemplates();
+    loadSchedules();
+    toast('Template salvato', 'ok');
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+async function deleteTemplate() {
+  if (!S.currentTpl) return;
+  const closeDetail = () => { S.currentTpl = null; $('#tplDetail').classList.add('hidden'); $('#tplEmpty').classList.remove('hidden'); };
+  if (!S.currentTpl.id) { closeDetail(); return; }
+  if (!confirm(`Eliminare il template "${S.currentTpl.name}"?\nVerranno eliminate anche le sue pianificazioni.`)) return;
+  try {
+    await tapi('DELETE', `/templates/${S.currentTpl.id}`);
+    closeDetail();
+    await loadTemplates();
+    toast('Template eliminato');
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+function fillUserSelects() {
+  const opts = S.users.map(u => `<option value="${esc(u.id)}">${esc(userLabel(u))}</option>`).join('');
+  const sel = $('#phUser');
+  const cur = sel.value;
+  sel.innerHTML = opts || '<option value="">(nessun utente)</option>';
+  if (cur && S.byId.has(cur)) sel.value = cur;
+  $('#userDatalist').innerHTML = S.users.map(u => `<option value="${esc(userLabel(u))}">`).join('');
+  if (!S.tplUserId || !S.byId.has(S.tplUserId)) {
+    const first = S.users.find(u => S.selected.has(u.id)) || S.users[0];
+    S.tplUserId = first ? first.id : null;
+  }
+  showTplUser();
+}
+
+const tplUser = () => S.byId.get(S.tplUserId) || null;
+function showTplUser() { const u = tplUser(); $('#tplUserSearch').value = u ? userLabel(u) : ''; }
+
+function setTplUser(id) {
+  if (!S.byId.has(id)) return;
+  S.tplUserId = id;
+  showTplUser();
+  if (pvTpl.visual) pvTpl.setVisual(false);
+  else pvTpl.render(true);
+}
+
+function stepTplUser(delta) {
+  let list = bulkTargets();
+  if (!list.length) list = S.users;
+  if (!list.length) return;
+  const i = list.findIndex(u => u.id === S.tplUserId);
+  const next = list[((i < 0 ? -delta : i) + delta + list.length) % list.length];
+  setTplUser(next.id);
+}
+
+const updateTplPreview = debounce(() => pvTpl && pvTpl.render(), 200);
+
+function renderChips() {
+  const q = $('#chipSearch').value.trim().toLowerCase();
+  const custom = S.placeholders.filter(p => p.name && (!q || p.name.toLowerCase().includes(q)));
+  const attrs = S.attrNames.filter(n => !q || n.toLowerCase().includes(q));
+  $('#chips').innerHTML =
+    custom.map(p => `<button class="chip custom" data-ph="${esc(p.name)}" title="${esc(p.expression)}">${esc(p.name)}</button>`).join('') +
+    attrs.map(n => `<button class="chip" data-ph="${esc(n)}">${esc(n)}</button>`).join('') ||
+    '<span class="muted small">Carica gli utenti del tenant per vedere gli attributi disponibili.</span>';
+}
+
+async function importTemplates(files) {
+  const list = [];
+  for (const file of files) {
+    try {
+      const data = JSON.parse(await file.text());
+      for (const t of Array.isArray(data) ? data : [data]) {
+        if (t && typeof t.html === 'string') list.push({ name: String(t.name || file.name.replace(/\.json$/i, '')), html: t.html });
+      }
+    } catch {
+      toast(`File non valido: ${file.name}`, 'error');
+    }
+  }
+  if (!list.length) return;
+  try {
+    await tapi('POST', '/templates/import', { templates: list });
+    await loadTemplates();
+    toast(`${list.length} template importati`, 'ok');
+  } catch (e) {
+    toast('Errore importazione: ' + e.message, 'error');
+  }
+}
+
+/* =========================================================================
+   Invio massivo
+   ========================================================================= */
+function bulkTargets() {
+  const v = $('input[name=bulkTarget]:checked').value;
+  if (v === 'all') return S.users.slice();
+  if (v === 'filtered') return filteredUsers();
+  return S.users.filter(u => S.selected.has(u.id));
+}
+
+function bulkLog(html, cls = '') {
+  const d = document.createElement('div');
+  d.className = cls;
+  d.innerHTML = html;
+  $('#bkLog').appendChild(d);
+  $('#bkLog').scrollTop = $('#bkLog').scrollHeight;
+}
+
+function bulkCheck() {
+  const targets = bulkTargets();
+  $('#bkLog').innerHTML = '';
+  if (!targets.length) { bulkLog('Nessun destinatario selezionato.', 'warn'); return; }
+  pvTpl.syncNow();
+  const tpl = edTpl.get();
+  let n = 0;
+  for (const u of targets) {
+    const { missing } = renderTpl(tpl, u);
+    if (missing.length) { n++; bulkLog(`⚠ ${esc(u.displayName)} &lt;${esc(u.id)}&gt;: ${esc(missing.join(', '))}`, 'warn'); }
+  }
+  bulkLog(n ? `${n} di ${targets.length} utenti hanno placeholder vuoti (senza valore di riserva).` : `Tutti i ${targets.length} utenti hanno i placeholder valorizzati.`, n ? 'warn' : 'ok');
+}
+
+async function bulkRun() {
+  if (S.bulkRunning) return;
+  const targets = bulkTargets();
+  if (!targets.length) { toast('Nessun destinatario: seleziona gli utenti nella scheda Utenti', 'error'); return; }
+  pvTpl.syncNow();
+  const tpl = edTpl.get();
+  if (!tpl.trim()) { toast('Il template è vuoto', 'error'); return; }
+  const name = $('#tplName').value || 'template';
+  if (!confirm(`Applicare il template "${name}" a ${targets.length} caselle?\n\nLe firme esistenti verranno sostituite (le versioni precedenti restano nello storico).` +
+    saveWarnings(renderTpl(tpl, targets[0]).html))) return;
+  const opts = { autoNew: $('#bkAutoNew').checked, autoReply: $('#bkAutoReply').checked, setText: $('#bkSetText').checked, skipMissing: $('#bkSkipMissing').checked };
+  S.bulkRunning = true;
+  S.stopBulk = false;
+  $('#bkRun').disabled = true;
+  $('#bkStop').classList.remove('hidden');
+  $('#bkLog').innerHTML = '';
+  const set = progress('#bkProgress');
+  let ok = 0;
+  let ko = 0;
+  let skipped = 0;
+  let i = 0;
+  for (const u of targets) {
+    if (S.stopBulk) { bulkLog('Interrotto dall\'utente.', 'warn'); break; }
+    const { html, missing } = renderTpl(tpl, u);
+    if (opts.skipMissing && missing.length) {
+      skipped++;
+      bulkLog(`↷ ${esc(u.displayName)}: saltato (vuoti: ${esc(missing.join(', '))})`, 'warn');
+    } else {
+      try {
+        const r = await tapi('POST', '/signature', {
+          id: u.id, html, text: opts.setText ? htmlToText(html) : undefined,
+          autoAddSignature: opts.autoNew, autoAddSignatureOnReply: opts.autoReply,
+          source: 'bulk', templateId: S.currentTpl && S.currentTpl.id,
+        });
+        u.sig = r.sig;
+        updateDot(u.id);
+        ok++;
+        bulkLog(`✓ ${esc(u.displayName)} &lt;${esc(u.id)}&gt;${missing.length ? ' · vuoti: ' + esc(missing.join(', ')) : ''}`, 'ok');
+      } catch (e) {
+        ko++;
+        bulkLog(`✗ ${esc(u.displayName)} &lt;${esc(u.id)}&gt;: ${esc(e.message)}`, 'err');
+      }
+    }
+    set(++i, targets.length);
+  }
+  bulkLog(`Completato: ${ok} aggiornati, ${ko} errori, ${skipped} saltati.`, ko ? 'err' : 'ok');
+  S.bulkRunning = false;
+  $('#bkRun').disabled = false;
+  $('#bkStop').classList.add('hidden');
+  renderUserList();
+  if (S.currentUser && !isUserDirty()) { const u = S.byId.get(S.currentUser); if (u) applySigToEditor(u.sig); }
+  toast(`Invio massivo: ${ok} aggiornati, ${ko} errori`, ko ? 'error' : 'ok');
+}
+
+/* =========================================================================
+   Pianificazioni
+   ========================================================================= */
+function describeCron(expr) {
+  const p = String(expr || '').trim().split(/\s+/);
+  if (p.length !== 5) return expr;
+  const [mi, h, dom, mon, dow] = p;
+  const hm = /^\d+$/.test(mi) && /^\d+$/.test(h) ? `${h.padStart(2, '0')}:${mi.padStart(2, '0')}` : null;
+  if (hm && dom === '*' && mon === '*' && dow === '*') return `Ogni giorno alle ${hm}`;
+  if (hm && dom === '*' && mon === '*' && /^\d$/.test(dow)) return `Ogni ${DAYS[Number(dow) % 7]} alle ${hm}`;
+  if (hm && dom === '*' && mon === '*' && dow === '1-5') return `Dal lunedì al venerdì alle ${hm}`;
+  if (hm && /^\d+$/.test(dom) && mon === '*' && dow === '*') return `Il giorno ${dom} di ogni mese alle ${hm}`;
+  if (/^\d+$/.test(mi) && h === '*' && dom === '*' && mon === '*' && dow === '*') return `Ogni ora al minuto ${mi}`;
+  const step = h.match(/^\*\/(\d+)$/);
+  if (/^\d+$/.test(mi) && step && dom === '*' && mon === '*' && dow === '*') return `Ogni ${step[1]} ore`;
+  return expr;
+}
+
+function describeTarget(t) {
+  const type = t.type === 'UserMailbox' ? ' (solo utenti)' : t.type === 'SharedMailbox' ? ' (solo condivise)' : '';
+  if (t.mode === 'list') return `${t.ids.length} caselle selezionate${type}`;
+  if (t.mode === 'filter') return `${t.attr} ${t.value ? `contiene “${t.value}”` : 'valorizzato'}${type}`;
+  return `Tutte le caselle${type}`;
+}
+
+async function loadSchedules() {
+  if (!S.currentTpl || !S.currentTpl.id) {
+    S.schedules = [];
+    $('#schedBody').innerHTML = '<tr><td colspan="6" class="muted">Salva il template per poterlo pianificare.</td></tr>';
+    $('#schedNew').disabled = true;
+    return;
+  }
+  $('#schedNew').disabled = false;
+  try {
+    S.schedules = await tapi('GET', `/schedules?templateId=${S.currentTpl.id}`);
+  } catch (e) {
+    toast('Errore pianificazioni: ' + e.message, 'error');
+    return;
+  }
+  const status = s => {
+    if (s.running) return '<span class="pill run">in esecuzione…</span>';
+    if (!s.lastRun) return '<span class="muted">mai eseguita</span>';
+    const sum = s.lastSummary || {};
+    const cls = s.lastStatus === 'ok' ? 'ok' : s.lastStatus === 'partial' ? 'warn' : 'err';
+    const txt = `${sum.applied || 0} applicate · ${sum.unchanged || 0} invariate${sum.failed ? ` · ${sum.failed} errori` : ''}`;
+    return `<span class="pill ${cls}" title="${esc((sum.errors || []).join('\n'))}">${esc(fmtDate(s.lastRun))}</span> <span class="small muted">${esc(txt)}</span>`;
+  };
+  $('#schedBody').innerHTML = S.schedules.map(s => `<tr data-id="${s.id}">
+      <td><b>${esc(s.name)}</b><div class="small muted">${esc(describeTarget(s.target))}</div></td>
+      <td>${esc(describeCron(s.cron))}<div class="small muted"><code>${esc(s.cron)}</code></div></td>
+      <td>${s.enabled ? esc(fmtDate(s.nextRun)) : '<span class="muted">disattivata</span>'}</td>
+      <td>${status(s)}</td>
+      <td><label class="switch"><input type="checkbox" data-act="toggle" ${s.enabled ? 'checked' : ''}><span></span></label></td>
+      <td class="actions-cell"><button class="btn small" data-act="run" ${s.running ? 'disabled' : ''}>▶ Esegui ora</button>
+        <button class="btn small" data-act="edit">Modifica</button>
+        <button class="btn small danger-outline" data-act="del">✕</button></td>
+    </tr>`).join('') || '<tr><td colspan="6" class="muted">Nessuna pianificazione per questo template.</td></tr>';
+  if (S.schedules.some(s => s.running)) setTimeout(() => { if ($('#tab-templates').classList.contains('active')) loadSchedules(); }, 3000);
+}
+
+function cronFromForm() {
+  const freq = $('#scFreq').value;
+  const [hh, mm] = ($('#scTime').value || '02:00').split(':').map(n => String(Number(n)));
+  switch (freq) {
+    case 'hourly': return `${Number($('#scMinute').value) || 0} * * * *`;
+    case 'daily': return `${mm} ${hh} * * *`;
+    case 'weekdays': return `${mm} ${hh} * * 1-5`;
+    case 'weekly': return `${mm} ${hh} * * ${$('#scDow').value}`;
+    case 'monthly': return `${mm} ${hh} ${$('#scDom').value || 1} * *`;
+    default: return $('#scCron').value.trim();
+  }
+}
+
+function formFromCron(expr) {
+  const p = expr.trim().split(/\s+/);
+  const num = v => /^\d+$/.test(v);
+  let freq = 'custom';
+  if (p.length === 5) {
+    const [mi, h, dom, mon, dow] = p;
+    if (num(mi) && h === '*' && dom === '*' && mon === '*' && dow === '*') { freq = 'hourly'; $('#scMinute').value = mi; }
+    else if (num(mi) && num(h) && mon === '*') {
+      $('#scTime').value = `${h.padStart(2, '0')}:${mi.padStart(2, '0')}`;
+      if (dom === '*' && dow === '*') freq = 'daily';
+      else if (dom === '*' && dow === '1-5') freq = 'weekdays';
+      else if (dom === '*' && /^\d$/.test(dow)) { freq = 'weekly'; $('#scDow').value = String(Number(dow) % 7); }
+      else if (num(dom) && dow === '*') { freq = 'monthly'; $('#scDom').value = dom; }
+    }
+  }
+  $('#scFreq').value = freq;
+  $('#scCron').value = expr;
+}
+
+const updateCronPreview = debounce(async () => {
+  const expr = cronFromForm();
+  $('#scCron').value = expr;
+  const f = $('#scFreq').value;
+  $('#scTimeRow').classList.toggle('hidden', f === 'hourly' || f === 'custom');
+  $('#scMinuteRow').classList.toggle('hidden', f !== 'hourly');
+  $('#scDowRow').classList.toggle('hidden', f !== 'weekly');
+  $('#scDomRow').classList.toggle('hidden', f !== 'monthly');
+  $('#scCron').readOnly = f !== 'custom';
+  try {
+    const r = await api('GET', '/api/cron/preview?expr=' + encodeURIComponent(expr));
+    $('#scNext').innerHTML = r.ok ? 'Prossime esecuzioni: ' + r.next.map(d => `<span class="pill">${esc(fmtDate(d))}</span>`).join(' ') : `<span class="warn-text">${esc(r.error)}</span>`;
+  } catch { /* ignore */ }
+}, 250);
+
+function updateTargetForm() {
+  const mode = $('input[name=scTarget]:checked').value;
+  $('#scFilterRow').classList.toggle('hidden', mode !== 'filter');
+  $('#scListInfo').classList.toggle('hidden', mode !== 'list');
+}
+
+let editingSchedule = null;
+
+function openScheduleDialog(s) {
+  editingSchedule = s || null;
+  const dlg = $('#dlgSchedule');
+  $('#scTitle').textContent = s ? 'Modifica pianificazione' : 'Nuova pianificazione';
+  $('#scName').value = s ? s.name : `Sincronizza “${S.currentTpl.name}”`;
+  formFromCron(s ? s.cron : '0 2 * * *');
+  const t = s ? s.target : { mode: S.selected.size ? 'list' : 'all', ids: [...S.selected], type: 'all' };
+  $$('input[name=scTarget]').forEach(r => { r.checked = r.value === t.mode; });
+  $('#scType').value = t.type || 'all';
+  $('#scAttr').value = t.attr || '';
+  $('#scValue').value = t.value || '';
+  dlg.dataset.ids = JSON.stringify(t.mode === 'list' ? t.ids : [...S.selected]);
+  $('#scListCount').textContent = JSON.parse(dlg.dataset.ids).length;
+  const o = s ? s.options : { refreshUsers: true, onlyChanged: true, autoNew: true, autoReply: false, setText: true, skipMissing: false };
+  ['refreshUsers', 'onlyChanged', 'autoNew', 'autoReply', 'setText', 'skipMissing'].forEach(k => { $(`#sc_${k}`).checked = !!o[k]; });
+  $('#scEnabled').checked = s ? s.enabled : true;
+  updateTargetForm();
+  updateCronPreview();
+  dlg.showModal();
+}
+
+async function saveScheduleDialog() {
+  const mode = $('input[name=scTarget]:checked').value;
+  const body = {
+    templateId: S.currentTpl.id,
+    name: $('#scName').value.trim(),
+    cron: cronFromForm(),
+    target: { mode, ids: mode === 'list' ? JSON.parse($('#dlgSchedule').dataset.ids || '[]') : [], attr: $('#scAttr').value.trim(), value: $('#scValue').value.trim(), type: $('#scType').value },
+    options: Object.fromEntries(['refreshUsers', 'onlyChanged', 'autoNew', 'autoReply', 'setText', 'skipMissing'].map(k => [k, $(`#sc_${k}`).checked])),
+    enabled: $('#scEnabled').checked,
+  };
+  try {
+    if (editingSchedule) await tapi('PUT', `/schedules/${editingSchedule.id}`, body);
+    else await tapi('POST', '/schedules', body);
+    $('#dlgSchedule').close();
+    toast('Pianificazione salvata', 'ok');
+    loadSchedules();
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+/* =========================================================================
+   Placeholder personalizzati
+   ========================================================================= */
+async function loadPlaceholders() {
+  try { S.placeholders = (await tapi('GET', '/placeholders')) || []; } catch (e) { toast('Errore lettura placeholder: ' + e.message, 'error'); }
+  renderPhTable();
+  renderChips();
+}
+
+function previewUserFor(selectId) {
+  return S.byId.get($(selectId).value) || S.byId.get(S.currentUser) || S.users[0] || null;
+}
+
+function renderPhTable() {
+  const u = previewUserFor('#phUser');
+  $('#phBody').innerHTML = S.placeholders.map((p, i) => `<tr data-i="${i}">
+      <td><input data-k="name" value="${esc(p.name)}" placeholder="Telefono"></td>
+      <td><input data-k="expression" list="attrNamesList" value="${esc(p.expression)}" placeholder="Phone  oppure  {{City}} ({{StateOrProvince}})"></td>
+      <td><input data-k="fallback" value="${esc(p.fallback || '')}" placeholder="(facoltativo)"></td>
+      <td class="ex">${u && p.name ? esc(resolveValue(u, p.name)) || '<i>(vuoto)</i>' : ''}</td>
+      <td><button class="btn small danger-outline" data-del title="Elimina">✕</button></td>
+    </tr>`).join('') || '<tr><td colspan="5" class="muted">Nessun placeholder personalizzato. Premi “+ Aggiungi”.</td></tr>';
+}
+
+async function savePlaceholders() {
+  const bad = S.placeholders.filter(p => p.name && !/^[\w.\-]+$/.test(p.name));
+  if (bad.length) { toast('Nomi non validi (usa solo lettere, numeri, _ . -): ' + bad.map(p => p.name).join(', '), 'error'); return; }
+  try {
+    S.placeholders = (await tapi('PUT', '/placeholders', { placeholders: S.placeholders.filter(p => p.name) })) || [];
+    renderPhTable(); renderChips(); renderAttrTable(); updateUserPreview(); updateTplPreview();
+    toast('Placeholder salvati', 'ok');
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+/* =========================================================================
+   Storico
+   ========================================================================= */
+async function loadHistory(reset) {
+  if (!S.tenantId) return;
+  if (reset) S.historyRows = [];
+  const q = new URLSearchParams({ limit: '100' });
+  if ($('#hsSearch').value.trim()) q.set('q', $('#hsSearch').value.trim());
+  if ($('#hsAction').value) q.set('action', $('#hsAction').value);
+  if ($('#hsSource').value) q.set('source', $('#hsSource').value);
+  if (!reset && S.historyRows.length) q.set('before', S.historyRows[S.historyRows.length - 1].id);
+  try {
+    const rows = await tapi('GET', '/history?' + q);
+    S.historyRows = S.historyRows.concat(rows);
+    $('#hsMore').classList.toggle('hidden', rows.length < 100);
+    renderHistory();
+  } catch (e) {
+    toast('Errore storico: ' + e.message, 'error');
+  }
+}
+
+function historySummary(r) {
+  const d = r.details || {};
+  switch (r.action) {
+    case 'user.attributes': return (d.fields || []).join(', ');
+    case 'users.sync': return d.first ? `${d.total} caselle (prima sincronizzazione)` : `+${d.added || 0} / −${d.removed || 0} / ${d.changed || 0} modificate`;
+    case 'schedule.run': return `${d.name || ''}: ${d.applied || 0} applicate, ${d.unchanged || 0} invariate, ${d.failed || 0} errori`;
+    case 'template.saved': case 'template.created': case 'template.deleted': return d.name || '';
+    case 'tenant.roaming': return d.postponeRoaming ? 'posticipate' : 'attive';
+    case 'signature.set': case 'signature.clear': return [d.autoNew ? 'nuovi msg' : '', d.autoReply ? 'risposte' : ''].filter(Boolean).join(', ');
+    default: return '';
+  }
+}
+
+function renderHistory() {
+  $('#hsBody').innerHTML = S.historyRows.map(r => `<tr data-id="${r.id}" class="${r.success ? '' : 'failed'}">
+      <td class="nowrap">${esc(fmtDate(r.ts))}</td>
+      <td>${esc(ACTION_LABELS[r.action] || r.action)}${r.success ? '' : ' <span class="pill err">errore</span>'}</td>
+      <td>${esc(r.mailbox || '')}</td>
+      <td class="small">${esc(historySummary(r))}${r.error ? `<div class="warn-text">${esc(r.error)}</div>` : ''}</td>
+      <td><span class="pill">${esc(SOURCE_LABELS[r.source] || r.source)}</span></td>
+      <td class="small">${esc(r.actor || '')}</td>
+    </tr>`).join('') || '<tr><td colspan="6" class="muted">Nessun evento.</td></tr>';
+}
+
+async function openHistoryEntry(id) {
+  let e;
+  try { e = await tapi('GET', `/history/${id}`); } catch (err) { toast(err.message, 'error'); return; }
+  const dlg = $('#dlgHistory');
+  $('#hdTitle').textContent = `${ACTION_LABELS[e.action] || e.action}${e.mailbox ? ' · ' + e.mailbox : ''}`;
+  $('#hdMeta').textContent = `${fmtDate(e.ts)} · ${SOURCE_LABELS[e.source] || e.source} · ${e.actor || ''}${e.success ? '' : ' · ERRORE: ' + (e.error || '')}`;
+  const body = $('#hdBody');
+  const isHtml = /^(signature|template)\./.test(e.action);
+  if (isHtml) {
+    body.innerHTML = `<div class="split hd-split">
+        <div class="pane"><div class="pane-title">Prima</div><iframe sandbox title="Prima"></iframe></div>
+        <div class="pane"><div class="pane-title">Dopo</div><iframe sandbox title="Dopo"></iframe></div>
+      </div>
+      <details><summary>Codice HTML</summary><div class="split code-split"><pre>${esc(e.old_value || '')}</pre><pre>${esc(e.new_value || '')}</pre></div></details>`;
+    const frames = body.querySelectorAll('iframe');
+    setPreview(frames[0], e.old_value || '<p style="color:#999;font-family:Arial">(vuota)</p>');
+    setPreview(frames[1], e.new_value || '<p style="color:#999;font-family:Arial">(vuota)</p>');
+  } else if (e.action === 'user.attributes') {
+    const keys = Object.keys({ ...(e.old_value || {}), ...(e.new_value || {}) });
+    body.innerHTML = `<table class="attrs"><thead><tr><th>Attributo</th><th>Prima</th><th>Dopo</th></tr></thead><tbody>${keys.map(k =>
+      `<tr><td class="an">${esc(k)}</td><td>${esc((e.old_value || {})[k] || '')}</td><td>${esc((e.new_value || {})[k] || '')}</td></tr>`).join('')}</tbody></table>`;
+  } else {
+    const parts = [];
+    if (e.details) parts.push(`<h4>Dettagli</h4><pre>${esc(JSON.stringify(e.details, null, 2))}</pre>`);
+    if (e.old_value != null) parts.push(`<h4>Prima</h4><pre>${esc(typeof e.old_value === 'string' ? e.old_value : JSON.stringify(e.old_value, null, 2))}</pre>`);
+    if (e.new_value != null) parts.push(`<h4>Dopo</h4><pre>${esc(typeof e.new_value === 'string' ? e.new_value : JSON.stringify(e.new_value, null, 2))}</pre>`);
+    body.innerHTML = parts.join('') || '<p class="muted">Nessun dettaglio.</p>';
+  }
+  const canLoad = /^signature\./.test(e.action) && e.mailbox && S.byId.has(e.mailbox);
+  $('#hdLoadOld').classList.toggle('hidden', !canLoad || !e.old_value);
+  $('#hdLoadNew').classList.toggle('hidden', !canLoad || !e.new_value);
+  dlg.dataset.mailbox = e.mailbox || '';
+  dlg._entry = e;
+  dlg.showModal();
+}
+
+async function loadHistoryIntoEditor(which) {
+  const dlg = $('#dlgHistory');
+  const e = dlg._entry;
+  dlg.close();
+  showTab('users');
+  await selectUser(e.mailbox);
+  if (S.currentUser !== e.mailbox) return;
+  edUser.set(which === 'old' ? e.old_value : e.new_value);
+  pvUser.render(true);
+  toast('Versione caricata nell\'editor: premi "Carica sull\'utente" per ripristinarla');
+}
+
+/* =========================================================================
+   Gestione tenant
+   ========================================================================= */
+let editingTenantId = null;
+
+function renderTenantList() {
+  $('#tnList').innerHTML = S.tenants.map(t => {
+    const state = t.demo ? '<span class="pill">demo</span>' : !t.hasCert || !t.appId || !t.organization ? '<span class="pill warn">da configurare</span>' : t.lastError ? '<span class="pill err">errore</span>' : '<span class="pill ok">configurato</span>';
+    return `<li data-id="${t.id}" class="${editingTenantId === t.id ? 'active' : ''}"><div class="u-main"><div class="u-name">${esc(t.name)}</div><div class="u-mail">${esc(t.organization || '—')} · ${t.mailboxCount} caselle</div></div>${state}</li>`;
+  }).join('') || '<li class="muted">Nessun tenant: creane uno.</li>';
+}
+
+function openTenant(t) {
+  editingTenantId = t ? t.id : null;
+  renderTenantList();
+  $('#tnEmpty').classList.add('hidden');
+  $('#tnDetail').classList.remove('hidden');
+  $('#tnTitle').textContent = t ? t.name : 'Nuovo tenant';
+  $('#tnName').value = t ? t.name : '';
+  $('#tnOrg').value = t ? t.organization : '';
+  $('#tnAppId').value = t ? t.appId : '';
+  $('#tnDemoNote').classList.toggle('hidden', !(t && t.demo));
+  $('#tnCertCard').classList.toggle('hidden', !t || t.demo);
+  $('#tnTestCard').classList.toggle('hidden', !t);
+  $('#tnDelete').classList.toggle('hidden', !t);
+  $('#tnTestResult').textContent = '';
+  $('#tnPfx').value = '';
+  $('#tnPfxPwd').value = '';
+  if (t) {
+    $('#tnCertStatus').innerHTML = t.hasCert
+      ? `<span class="pill ok">Certificato presente</span> Identificazione digitale (thumbprint) <code>${esc(t.certThumbprint)}</code> · scade il ${esc(fmtDate(t.certExpires))}`
+      : '<span class="pill warn">Nessun certificato</span> Generane uno o carica un file PFX.';
+    $('#tnCerDownload').classList.toggle('hidden', !t.hasCert);
+    $('#tnLastError').textContent = t.lastError ? `Ultimo errore: ${t.lastError}` : '';
+  }
+}
+
+async function saveTenant() {
+  const body = { name: $('#tnName').value.trim(), organization: $('#tnOrg').value.trim(), appId: $('#tnAppId').value.trim() };
+  if (!body.name) { toast('Il nome è obbligatorio', 'error'); return; }
+  try {
+    const t = editingTenantId ? await api('PUT', `/api/tenants/${editingTenantId}`, body) : await api('POST', '/api/tenants', body);
+    toast('Tenant salvato', 'ok');
+    const isNew = !editingTenantId;
+    editingTenantId = t.id;
+    await loadTenants();
+    openTenant(S.tenants.find(x => x.id === t.id));
+    if (isNew || !S.tenantId) await selectTenant(t.id);
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+async function tenantAction(fn, okMsg) {
+  try {
+    const t = await fn();
+    if (okMsg) toast(okMsg, 'ok');
+    await loadTenants();
+    openTenant(S.tenants.find(x => x.id === (t && t.id ? t.id : editingTenantId)));
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+/* =========================================================================
+   Impostazioni
+   ========================================================================= */
+async function loadSettings() {
+  try {
+    const s = await api('GET', '/api/settings');
+    const ms = s.microsoft;
+    const gg = s.google;
+    $('#stMsEnabled').checked = ms.enabled;
+    $('#stMsClientId').value = ms.clientId;
+    $('#stMsTenant').value = ms.tenantId;
+    $('#stMsSecret').value = '';
+    $('#stMsSecret').placeholder = ms.hasSecret ? '•••••••• (salvato: lascia vuoto per non cambiarlo)' : 'Client secret';
+    $('#stMsRedirect').value = ms.redirectUri;
+    $$('#stMsBox input:not([readonly])').forEach(i => { i.disabled = ms.fromEnv; });
+    $('#stMsEnv').classList.toggle('hidden', !ms.fromEnv);
+    $('#stGgEnabled').checked = gg.enabled;
+    $('#stGgClientId').value = gg.clientId;
+    $('#stGgDomain').value = gg.hostedDomain;
+    $('#stGgSecret').value = '';
+    $('#stGgSecret').placeholder = gg.hasSecret ? '•••••••• (salvato: lascia vuoto per non cambiarlo)' : 'Client secret';
+    $('#stGgRedirect').value = gg.redirectUri;
+    $$('#stGgBox input:not([readonly])').forEach(i => { i.disabled = gg.fromEnv; });
+    $('#stGgEnv').classList.toggle('hidden', !gg.fromEnv);
+    $('#stEmails').value = (s.allowedEmails || []).join('\n');
+    $('#stDomains').value = (s.allowedDomains || []).join('\n');
+    $('#stEmails').disabled = $('#stDomains').disabled = s.allowFromEnv;
+    $('#stLocal').checked = s.localLogin;
+    $('#stLocal').disabled = s.localFromEnv;
+    $('#stPwdCard').classList.toggle('hidden', s.adminPasswordFromEnv);
+  } catch (e) {
+    toast('Errore impostazioni: ' + e.message, 'error');
+  }
+  loadAppUsers();
+  loadSystemLog();
+  renderUpdateCard();
+}
+
+async function saveSettings() {
+  const lines = v => v.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
+  const body = {
+    microsoft: { enabled: $('#stMsEnabled').checked, clientId: $('#stMsClientId').value.trim(), tenantId: $('#stMsTenant').value.trim(), clientSecret: $('#stMsSecret').value },
+    google: { enabled: $('#stGgEnabled').checked, clientId: $('#stGgClientId').value.trim(), hostedDomain: $('#stGgDomain').value.trim(), clientSecret: $('#stGgSecret').value },
+    allowedEmails: lines($('#stEmails').value),
+    allowedDomains: lines($('#stDomains').value),
+    localLogin: $('#stLocal').checked,
+  };
+  try {
+    await api('PUT', '/api/settings/auth', body);
+    toast('Impostazioni di accesso salvate', 'ok');
+    loadSettings();
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+async function loadAppUsers() {
+  try {
+    const list = await api('GET', '/api/app-users');
+    $('#stUsers').innerHTML = list.map(u => `<tr data-id="${u.id}"><td>${esc(u.email)}</td><td>${esc(u.name || '')}</td><td>${esc(u.provider || '')}</td>
+      <td>${esc(fmtDate(u.last_login))}</td><td><label class="switch"><input type="checkbox" ${u.disabled ? '' : 'checked'}><span></span></label></td></tr>`).join('') ||
+      '<tr><td colspan="5" class="muted">Nessun utente ha ancora effettuato l\'accesso tramite OAuth.</td></tr>';
+  } catch { /* ignore */ }
+}
+
+async function loadSystemLog() {
+  try {
+    const rows = await api('GET', '/api/system-log');
+    $('#stLog').innerHTML = rows.map(r => `<tr class="${r.success ? '' : 'failed'}"><td class="nowrap">${esc(fmtDate(r.ts))}</td><td>${esc(ACTION_LABELS[r.action] || r.action)}</td>
+      <td class="small">${esc(r.actor || '')}</td><td class="small">${esc(r.details ? Object.entries(r.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ') : '')}</td></tr>`).join('') ||
+      '<tr><td colspan="4" class="muted">Nessun evento.</td></tr>';
+  } catch { /* ignore */ }
+}
+
+/* =========================================================================
+   Aggiornamenti
+   ========================================================================= */
+async function checkUpdates(force = false, interactive = false) {
+  try {
+    const u = await api('GET', '/api/update/check' + (force ? '?force=1' : ''));
+    S.update = u;
+    const has = u.enabled && u.updates.length > 0;
+    $('#updateBadge').classList.toggle('hidden', !has);
+    if (has) $('#updateBadge').textContent = `⬆ ${u.latest} disponibile`;
+    renderUpdateCard();
+    if (has) {
+      let seen = null;
+      try { seen = sessionStorage.getItem('msm-update-seen'); } catch { /* ignore */ }
+      if (interactive || seen !== u.latest) {
+        try { sessionStorage.setItem('msm-update-seen', u.latest); } catch { /* ignore */ }
+        openUpdateDialog();
+      }
+    } else if (interactive) {
+      toast(u.enabled ? 'Nessun aggiornamento disponibile' : 'Controllo aggiornamenti disattivato (UPDATE_CHECK=false)', 'ok');
+    }
+  } catch (e) {
+    if (interactive) toast('Controllo aggiornamenti non riuscito: ' + e.message, 'error');
+    renderUpdateCard(e.message);
+  }
+}
+
+function renderUpdateCard(error) {
+  const u = S.update;
+  $('#stVersion').textContent = S.me ? S.me.version : '';
+  if (error) { $('#stUpdateInfo').innerHTML = `<span class="warn-text">${esc(error)}</span>`; return; }
+  if (!u) { $('#stUpdateInfo').textContent = ''; return; }
+  if (!u.enabled) { $('#stUpdateInfo').textContent = 'Controllo degli aggiornamenti disattivato.'; return; }
+  $('#stUpdateInfo').innerHTML = u.updates.length
+    ? `<b>${u.updates.length} aggiornamenti disponibili</b> (ultimo: ${esc(u.latest)}) · <button class="link" id="stShowUpdate">Mostra changelog</button>`
+    : `Nessun aggiornamento disponibile · ultimo controllo ${esc(fmtDate(u.checkedAt))}`;
+}
+
+function openUpdateDialog() {
+  const u = S.update;
+  if (!u || !u.updates.length) return;
+  $('#upTitle').textContent = `Aggiornamento disponibile: ${u.latest}`;
+  $('#upCurrent').textContent = `Versione installata: ${u.current}`;
+  $('#upLog').innerHTML = u.updates.map(r => `<div class="release"><h3>${esc(r.name)} <span class="muted small">${esc(fmtDate(r.publishedAt))}</span></h3>${miniMarkdown(r.body)}</div>`).join('');
+  $('#upApply').classList.toggle('hidden', !u.canApply);
+  $('#upApply').textContent = `Aggiorna ora a ${u.latest}`;
+  $('#upManual').classList.toggle('hidden', !!u.canApply);
+  $('#dlgUpdate').showModal();
+}
+
+async function applyUpdate() {
+  const u = S.update;
+  if (!confirm(`Installare la versione ${u.latest}? L'applicazione verrà riavviata.`)) return;
+  $('#dlgUpdate').close();
+  busy(true, `Installazione di ${u.latest} in corso…`);
+  try {
+    await api('POST', '/api/update/apply', { tag: u.latest });
+  } catch (e) {
+    busy(false);
+    toast('Aggiornamento non riuscito: ' + e.message, 'error');
+    return;
+  }
+  busy(true, 'Riavvio dell\'applicazione…');
+  const started = Date.now();
+  const poll = async () => {
+    try {
+      const r = await fetch('/healthz', { cache: 'no-store' });
+      const j = await r.json();
+      if (j.version && j.version !== S.me.version) { location.reload(); return; }
+    } catch { /* server in riavvio */ }
+    if (Date.now() - started > 180000) { busy(false); toast('Il riavvio richiede più del previsto: ricarica la pagina tra poco', 'error'); return; }
+    setTimeout(poll, 2000);
+  };
+  setTimeout(poll, 3000);
+}
+
+/* =========================================================================
+   Navigazione ed eventi
+   ========================================================================= */
+function showTab(name) {
+  $$('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  $$('.tab').forEach(s => s.classList.toggle('active', s.id === 'tab-' + name));
+  if (name === 'users') edUser.refresh();
+  if (name === 'templates') { edTpl.refresh(); updateCounts(); if (S.currentTpl) { pvTpl.render(true); loadSchedules(); } }
+  if (name === 'overview') renderOverview();
+  if (name === 'placeholders') renderPhTable();
+  if (name === 'history') loadHistory(true);
+  if (name === 'tenants') renderTenantList();
+  if (name === 'settings') loadSettings();
+}
+
+function bindEvents() {
+  $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+  $('#tenantSelect').addEventListener('change', e => { if (e.target.value) selectTenant(e.target.value); });
+  $('#btnLogout').addEventListener('click', async () => { await fetch('/auth/logout', { method: 'POST' }); location.href = '/login'; });
+  $('#goTenants').addEventListener('click', () => { showTab('tenants'); openTenant(null); });
+  $('#updateBadge').addEventListener('click', openUpdateDialog);
+  $('#upApply').addEventListener('click', applyUpdate);
+  $('#upClose').addEventListener('click', () => $('#dlgUpdate').close());
+
+  // Roaming
+  const setRoaming = async postpone => {
+    const msg = postpone
+      ? 'Posticipare le roaming signatures su TUTTO il tenant (PostponeRoamingSignaturesUntilLater = $true)?\n\n• Outlook sul web e il nuovo Outlook torneranno alla firma "classica", gestibile da questo strumento.\n• Le firme create dagli utenti con le roaming signatures non verranno più proposte da quei client: se vuoi conservarle, copiale prima.\n• La modifica può richiedere un po\' di tempo per propagarsi.'
+      : 'Riattivare le roaming signatures su tutto il tenant?\n\nLe firme impostate da questo strumento non saranno più usate da Outlook sul web e dal nuovo Outlook.';
+    if (!confirm(msg)) return;
+    try {
+      await tapi('POST', '/orgconfig', { postponeRoaming: postpone });
+      toast(postpone ? 'Roaming signatures posticipate' : 'Roaming signatures riattivate', 'ok');
+      loadOrgConfig();
+    } catch (e) { toast('Errore: ' + e.message, 'error'); }
+  };
+  $('#btnPostpone').addEventListener('click', () => setRoaming(true));
+  $('#roamingBadge').addEventListener('click', () => setRoaming(!!S.roaming));
+
+  // Lista utenti
+  const rerender = debounce(renderUserList, 150);
+  ['#userSearch', '#attrFilterValue'].forEach(s => $(s).addEventListener('input', rerender));
+  ['#sigFilter', '#typeFilter', '#attrFilterName'].forEach(s => $(s).addEventListener('change', renderUserList));
+  $('#userList').addEventListener('click', e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li) return;
+    if (e.target.matches('input[type=checkbox]')) {
+      if (e.target.checked) S.selected.add(li.dataset.id); else S.selected.delete(li.dataset.id);
+      updateCounts();
+      return;
+    }
+    selectUser(li.dataset.id);
+  });
+  $('#btnSelectVisible').addEventListener('click', () => { S.visible.forEach(u => S.selected.add(u.id)); renderUserList(); });
+  $('#btnClearSel').addEventListener('click', () => { S.selected.clear(); renderUserList(); });
+  $('#btnReloadUsers').addEventListener('click', () => loadUsers(true));
+  $('#btnScan').addEventListener('click', e => scanSignatures(S.scanning ? [] : filteredUsers(), '#scanProgress', e.currentTarget));
+
+  // Dettaglio utente
+  $('#udSave').addEventListener('click', () => saveUserSignature(false));
+  $('#udClear').addEventListener('click', () => saveUserSignature(true));
+  $('#udReload').addEventListener('click', async () => {
+    if (isUserDirty() && !confirm('Abbandonare le modifiche e rileggere la firma dalla casella?')) return;
+    const id = S.currentUser;
+    try { const s = await loadSignature(id); if (S.currentUser === id) applySigToEditor(s); } catch (e) { toast('Errore: ' + e.message, 'error'); }
+  });
+  $('#udDownload').addEventListener('click', () => {
+    const u = S.byId.get(S.currentUser);
+    if (!u) return;
+    pvUser.syncNow();
+    downloadHtml(renderTpl(edUser.get(), u).html, `firma-${u.id}.html`, `Firma ${u.displayName}`);
+  });
+  $('#udTemplate').addEventListener('change', e => {
+    const t = S.templates.find(x => String(x.id) === e.target.value);
+    e.target.value = '';
+    if (!t) return;
+    if (edUser.get().trim() && !confirm(`Sostituire il contenuto dell'editor con il template "${t.name}"?`)) return;
+    edUser.set(t.html);
+    pvUser.render(true);
+  });
+  $('#udVersions').addEventListener('change', async e => {
+    const id = e.target.value;
+    e.target.value = '';
+    if (!id) return;
+    try {
+      const h = await tapi('GET', `/history/${id}`);
+      edUser.set(h.new_value || '');
+      pvUser.render(true);
+      toast('Versione caricata nell\'editor: premi "Carica sull\'utente" per ripristinarla');
+    } catch (err) { toast('Errore: ' + err.message, 'error'); }
+  });
+  $('#attrSearch').addEventListener('input', debounce(renderAttrTable, 150));
+  $('#attrTable').addEventListener('click', e => {
+    const td = e.target.closest('td[data-ph]');
+    if (td) pvUser.insertPlaceholder(`{{${td.dataset.ph}}}`);
+  });
+
+  // Panoramica
+  $('#ovScan').addEventListener('click', e => scanSignatures(S.scanning ? [] : S.users, '#ovProgress', e.currentTarget));
+  $('#ovShowEmpty').addEventListener('change', renderOverview);
+  $('#ovSearch').addEventListener('input', debounce(renderOverview, 200));
+  $('#ovGrid').addEventListener('click', e => {
+    if (!e.target.matches('[data-edit]')) return;
+    const id = e.target.closest('.sigcard').dataset.id;
+    showTab('users');
+    selectUser(id);
+  });
+
+  // Template
+  $('#tplNew').addEventListener('click', () => {
+    if (!S.tenantId) { toast('Seleziona prima un tenant', 'error'); return; }
+    openTemplate({ id: null, name: 'Nuovo template', html: '<p><b>{{NomeCompleto}}</b><br>{{Ruolo}}</p>' });
+  });
+  $('#tplImport').addEventListener('click', () => $('#tplImportFile').click());
+  $('#tplImportFile').addEventListener('change', e => { importTemplates([...e.target.files]); e.target.value = ''; });
+  $('#tplList').addEventListener('click', e => {
+    const li = e.target.closest('li[data-id]');
+    if (!li) return;
+    const t = S.templates.find(x => String(x.id) === li.dataset.id);
+    if (t) openTemplate(t);
+  });
+  $('#tplSave').addEventListener('click', saveTemplate);
+  $('#tplDel').addEventListener('click', deleteTemplate);
+  $('#tplDup').addEventListener('click', () => {
+    pvTpl.syncNow();
+    const html = edTpl.get();
+    const name = $('#tplName').value + ' (copia)';
+    S.tplOriginal = html;
+    S.currentTpl = { ...S.currentTpl, name: $('#tplName').value };
+    openTemplate({ id: null, name, html });
+  });
+  $('#tplUserSearch').addEventListener('change', e => {
+    const val = e.target.value.trim().toLowerCase();
+    if (!val) { showTplUser(); return; }
+    const u = S.users.find(x => userLabel(x).toLowerCase() === val) ||
+      S.users.find(x => x.id.toLowerCase() === val || x.displayName.toLowerCase() === val) ||
+      S.users.find(x => userLabel(x).toLowerCase().includes(val));
+    if (u) setTplUser(u.id); else { toast('Utente non trovato', 'error'); showTplUser(); }
+  });
+  $('#tplUserSearch').addEventListener('focus', e => e.target.select());
+  $('#tplPrevU').addEventListener('click', () => stepTplUser(-1));
+  $('#tplNextU').addEventListener('click', () => stepTplUser(1));
+  $('#tplDownload').addEventListener('change', e => {
+    const mode = e.target.value;
+    e.target.value = '';
+    if (!mode || !S.currentTpl) return;
+    pvTpl.syncNow();
+    const name = $('#tplName').value.trim() || 'template';
+    if (mode === 'raw') downloadHtml(edTpl.get(), `template-${name}.html`, name);
+    else if (mode === 'json') downloadFile(JSON.stringify({ name, html: edTpl.get() }, null, 2), `template-${name}.json`, 'application/json');
+    else {
+      const u = tplUser();
+      if (!u) { toast('Seleziona un utente per l\'anteprima', 'error'); return; }
+      downloadHtml(renderTpl(edTpl.get(), u).html, `firma-${u.id}.html`, `Firma ${u.displayName}`);
+    }
+  });
+  $('#chipSearch').addEventListener('input', debounce(renderChips, 150));
+  $('#chips').addEventListener('click', e => {
+    const c = e.target.closest('[data-ph]');
+    if (!c) return;
+    const n = c.dataset.ph;
+    pvTpl.insertPlaceholder(e.shiftKey ? `{{#${n}}}{{${n}}}{{/${n}}}` : `{{${n}}}`);
+  });
+  $('#bkCheck').addEventListener('click', bulkCheck);
+  $('#bkRun').addEventListener('click', bulkRun);
+  $('#bkStop').addEventListener('click', () => { S.stopBulk = true; });
+
+  // Pianificazioni
+  $('#schedNew').addEventListener('click', () => openScheduleDialog(null));
+  $('#schedBody').addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    const s = S.schedules.find(x => String(x.id) === b.closest('tr').dataset.id);
+    if (!s) return;
+    if (b.dataset.act === 'edit') openScheduleDialog(s);
+    else if (b.dataset.act === 'del') {
+      if (!confirm(`Eliminare la pianificazione "${s.name}"?`)) return;
+      try { await tapi('DELETE', `/schedules/${s.id}`); loadSchedules(); } catch (err) { toast(err.message, 'error'); }
+    } else if (b.dataset.act === 'run') {
+      if (!confirm(`Eseguire ora "${s.name}"?`)) return;
+      try { await tapi('POST', `/schedules/${s.id}/run`); toast('Esecuzione avviata'); setTimeout(loadSchedules, 800); } catch (err) { toast(err.message, 'error'); }
+    }
+  });
+  $('#schedBody').addEventListener('change', async e => {
+    if (e.target.dataset.act !== 'toggle') return;
+    const s = S.schedules.find(x => String(x.id) === e.target.closest('tr').dataset.id);
+    try { await tapi('PUT', `/schedules/${s.id}`, { ...s, enabled: e.target.checked }); loadSchedules(); } catch (err) { toast(err.message, 'error'); loadSchedules(); }
+  });
+  ['#scFreq', '#scTime', '#scDow', '#scDom', '#scMinute'].forEach(s => $(s).addEventListener('change', updateCronPreview));
+  $('#scCron').addEventListener('input', updateCronPreview);
+  $$('input[name=scTarget]').forEach(r => r.addEventListener('change', updateTargetForm));
+  $('#scUseSelection').addEventListener('click', () => {
+    $('#dlgSchedule').dataset.ids = JSON.stringify([...S.selected]);
+    $('#scListCount').textContent = S.selected.size;
+  });
+  $('#scSave').addEventListener('click', saveScheduleDialog);
+  $('#scCancel').addEventListener('click', () => $('#dlgSchedule').close());
+
+  // Placeholder
+  $('#phAdd').addEventListener('click', () => {
+    S.placeholders.push({ name: '', expression: '', fallback: '' });
+    renderPhTable();
+    const inputs = $$('#phBody input[data-k=name]');
+    if (inputs.length) inputs[inputs.length - 1].focus();
+  });
+  $('#phSave').addEventListener('click', savePlaceholders);
+  $('#phUser').addEventListener('change', renderPhTable);
+  $('#phBody').addEventListener('input', e => {
+    const tr = e.target.closest('tr[data-i]');
+    if (!tr || !e.target.dataset.k) return;
+    const p = S.placeholders[Number(tr.dataset.i)];
+    p[e.target.dataset.k] = e.target.value;
+    const u = previewUserFor('#phUser');
+    tr.querySelector('.ex').innerHTML = u && p.name ? esc(resolveValue(u, p.name)) || '<i>(vuoto)</i>' : '';
+  });
+  $('#phBody').addEventListener('click', e => {
+    if (!e.target.matches('[data-del]')) return;
+    S.placeholders.splice(Number(e.target.closest('tr').dataset.i), 1);
+    renderPhTable();
+  });
+
+  // Storico
+  $('#hsSearch').addEventListener('input', debounce(() => loadHistory(true), 300));
+  ['#hsAction', '#hsSource'].forEach(s => $(s).addEventListener('change', () => loadHistory(true)));
+  $('#hsMore').addEventListener('click', () => loadHistory(false));
+  $('#hsBody').addEventListener('click', e => { const tr = e.target.closest('tr[data-id]'); if (tr) openHistoryEntry(tr.dataset.id); });
+  $('#hdClose').addEventListener('click', () => $('#dlgHistory').close());
+  $('#hdLoadOld').addEventListener('click', () => loadHistoryIntoEditor('old'));
+  $('#hdLoadNew').addEventListener('click', () => loadHistoryIntoEditor('new'));
+
+  // Tenant
+  $('#tnNew').addEventListener('click', () => openTenant(null));
+  $('#tnList').addEventListener('click', e => {
+    const li = e.target.closest('li[data-id]');
+    if (li) openTenant(S.tenants.find(t => String(t.id) === li.dataset.id));
+  });
+  $('#tnSave').addEventListener('click', saveTenant);
+  $('#tnDelete').addEventListener('click', async () => {
+    const t = S.tenants.find(x => x.id === editingTenantId);
+    if (!t) return;
+    const typed = prompt(`Eliminare il tenant "${t.name}" con template, placeholder, pianificazioni e storico?\nScrivi il nome del tenant per confermare:`);
+    if (typed !== t.name) { if (typed !== null) toast('Nome non corrispondente', 'error'); return; }
+    try {
+      await api('DELETE', `/api/tenants/${t.id}`);
+      editingTenantId = null;
+      if (S.tenantId === t.id) S.tenantId = null;
+      $('#tnDetail').classList.add('hidden');
+      $('#tnEmpty').classList.remove('hidden');
+      await loadTenants();
+      toast('Tenant eliminato');
+    } catch (e) { toast('Errore: ' + e.message, 'error'); }
+  });
+  $('#tnGenCert').addEventListener('click', () => {
+    const t = S.tenants.find(x => x.id === editingTenantId);
+    if (t.hasCert && !confirm('Sostituire il certificato attuale? Dovrai caricare il nuovo .cer nella registrazione dell\'app in Entra ID.')) return;
+    tenantAction(() => api('POST', `/api/tenants/${editingTenantId}/certificate/generate`, {}), 'Certificato generato: scarica il .cer e caricalo nella registrazione dell\'app');
+  });
+  $('#tnCerDownload').addEventListener('click', () => { location.href = `/api/tenants/${editingTenantId}/certificate.cer`; });
+  $('#tnUpload').addEventListener('click', async () => {
+    const file = $('#tnPfx').files[0];
+    if (!file) { toast('Seleziona un file .pfx', 'error'); return; }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    tenantAction(() => api('POST', `/api/tenants/${editingTenantId}/certificate/upload`, { pfx: btoa(bin), password: $('#tnPfxPwd').value }), 'Certificato caricato');
+  });
+  $('#tnTest').addEventListener('click', async () => {
+    $('#tnTestResult').innerHTML = '<span class="muted">Connessione in corso… (la prima volta può richiedere fino a un minuto)</span>';
+    try {
+      const r = await api('POST', `/api/tenants/${editingTenantId}/test`, {});
+      $('#tnTestResult').innerHTML = r.ok
+        ? `<span class="pill ok">Connessione riuscita</span> ${esc(r.organization)} · roaming signatures ${r.postponeRoaming ? 'posticipate' : 'attive'} · ${(r.ms / 1000).toFixed(1)} s`
+        : `<span class="pill err">Connessione non riuscita</span> <span class="warn-text">${esc(r.error)}</span>`;
+      await loadTenants();
+      if (r.ok && editingTenantId === S.tenantId) loadOrgConfig();
+    } catch (e) {
+      $('#tnTestResult').innerHTML = `<span class="warn-text">${esc(e.message)}</span>`;
+    }
+  });
+
+  // Impostazioni
+  $('#stSave').addEventListener('click', saveSettings);
+  $('#stPwdSave').addEventListener('click', async () => {
+    const a = $('#stPwd1').value;
+    if (a !== $('#stPwd2').value) { toast('Le password non coincidono', 'error'); return; }
+    try { await api('POST', '/api/settings/password', { password: a }); toast('Password aggiornata', 'ok'); $('#stPwd1').value = ''; $('#stPwd2').value = ''; } catch (e) { toast(e.message, 'error'); }
+  });
+  $('#stUsers').addEventListener('change', async e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    try { await api('PUT', `/api/app-users/${tr.dataset.id}`, { disabled: !e.target.checked }); loadAppUsers(); } catch (err) { toast(err.message, 'error'); }
+  });
+  $('#stCheckUpdate').addEventListener('click', () => checkUpdates(true, true));
+  document.addEventListener('click', e => { if (e.target.id === 'stShowUpdate') openUpdateDialog(); });
+  $$('[data-copy]').forEach(b => b.addEventListener('click', () => {
+    const input = $(b.dataset.copy);
+    navigator.clipboard?.writeText(input.value).then(() => toast('Copiato'), () => { input.select(); });
+  }));
+
+  window.addEventListener('beforeunload', e => {
+    if (isUserDirty() || tplDirty() || S.bulkRunning) { e.preventDefault(); e.returnValue = ''; }
+  });
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+  edUser = makeEditor($('#udEditor'), updateUserPreview);
+  edTpl = makeEditor($('#tplEditor'), updateTplPreview);
+  pvUser = makePreview({
+    iframe: $('#udPreview'), editor: edUser, toggleBtn: $('#udVisual'), labelEl: $('#udPvLabel'), infoEl: $('#udMissing'),
+    enabled: () => !!S.currentUser, placeholderNames,
+    renderFn: src => { const u = S.byId.get(S.currentUser); return { ...renderTpl(src, u), user: u }; },
+  });
+  pvTpl = makePreview({
+    iframe: $('#tplPreview'), editor: edTpl, toggleBtn: $('#tplVisual'), labelEl: $('#tplPvLabel'), infoEl: $('#tplMissing'),
+    enabled: () => !!S.currentTpl, placeholderNames, userInLabel: true,
+    renderFn: src => { const u = tplUser(); return { ...renderTpl(src, u), user: u }; },
+  });
+  bindEvents();
+  renderUserList();
+  renderChips();
+  try {
+    S.me = await api('GET', '/api/me');
+  } catch {
+    return;
+  }
+  $('#appVersion').textContent = 'v' + S.me.version;
+  $('#userBadge').textContent = S.me.name || S.me.email;
+  $('#userBadge').title = `${S.me.email} (${S.me.provider})`;
+  $('#demoBanner').classList.toggle('hidden', !S.me.demo);
+  await loadTenants();
+  if (!S.tenants.length) { showTab('tenants'); openTenant(null); }
+  checkUpdates(false, false);
+});

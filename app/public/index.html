@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>M365 Signature Manager</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">✉ Signature Manager <span id="appVersion" class="ver"></span></div>
+    <select id="tenantSelect" class="tenant-select" title="Tenant attivo"></select>
+    <nav class="tabs">
+      <button data-tab="users" class="active">Utenti</button>
+      <button data-tab="overview">Panoramica</button>
+      <button data-tab="templates">Template</button>
+      <button data-tab="placeholders">Placeholder</button>
+      <button data-tab="history">Storico</button>
+      <button data-tab="tenants">Tenant</button>
+      <button data-tab="settings">Impostazioni</button>
+    </nav>
+    <div class="conn">
+      <button id="updateBadge" class="badge update hidden" title="Mostra il changelog"></button>
+      <span id="roamingBadge" class="badge hidden"></span>
+      <span id="userBadge" class="badge"></span>
+      <button id="btnLogout" class="btn small ghost">Esci</button>
+    </div>
+  </header>
+
+  <div id="demoBanner" class="banner info hidden">
+    <div><b>Modalità dimostrativa:</b> i dati del tenant “Contoso (demo)” sono fittizi e nessuna modifica raggiunge Microsoft 365.</div>
+  </div>
+  <div id="noTenantBanner" class="banner hidden">
+    <div><b>Nessun tenant configurato.</b> Aggiungi il primo tenant Microsoft 365 per iniziare.</div>
+    <button id="goTenants" class="btn">Configura un tenant</button>
+  </div>
+  <div id="roamingBanner" class="banner hidden">
+    <div>
+      <b>Roaming signatures attive nel tenant.</b>
+      Le firme create dagli utenti in Outlook sul web / nuovo Outlook non sono leggibili da qui, e quelle impostate da qui
+      (<code>Set-MailboxMessageConfiguration</code>) vengono ignorate da quei client finché non posticipi le roaming signatures.
+      <b>Prima</b> recupera le firme esistenti che vuoi conservare (copia e incolla nell'editor visuale).
+    </div>
+    <button id="btnPostpone" class="btn">Posticipa roaming signatures</button>
+  </div>
+  <div id="tenantErrorBanner" class="banner error hidden">
+    <div><b>Problema con il tenant:</b> <span id="tenantErrorText"></span></div>
+  </div>
+
+  <main>
+    <!-- ============================== UTENTI ============================== -->
+    <section id="tab-users" class="tab active">
+      <aside class="sidebar">
+        <div class="side-head">
+          <input id="userSearch" type="search" placeholder="Cerca nome o email…">
+          <div class="row">
+            <select id="sigFilter" title="Stato firma">
+              <option value="all">Tutte le firme</option>
+              <option value="yes">Con firma</option>
+              <option value="no">Senza firma</option>
+              <option value="unknown">Non verificate</option>
+              <option value="error">Errore lettura</option>
+            </select>
+            <select id="typeFilter" title="Tipo casella">
+              <option value="all">Tutti i tipi</option>
+              <option value="UserMailbox">Utenti</option>
+              <option value="SharedMailbox">Condivise</option>
+            </select>
+          </div>
+          <div class="row">
+            <select id="attrFilterName" title="Filtra per attributo"><option value="">Filtra per attributo…</option></select>
+            <input id="attrFilterValue" placeholder="contiene… (vuoto = valorizzato)">
+          </div>
+          <div class="row small">
+            <span id="userCount" class="muted"></span>
+            <span class="spacer"></span>
+            <button id="btnSelectVisible" class="link">Seleziona visibili</button>
+            <button id="btnClearSel" class="link">Deseleziona</button>
+          </div>
+          <div class="row">
+            <button id="btnReloadUsers" class="btn" title="Rilegge utenti e attributi dal tenant (le modifiche agli attributi finiscono nello storico)">↻ Sincronizza utenti</button>
+            <button id="btnScan" class="btn" title="Legge la firma delle caselle visibili">Scansiona firme</button>
+          </div>
+          <div id="usersSyncedAt" class="small muted"></div>
+          <div id="scanProgress" class="progress hidden"><div class="bar"></div><span></span></div>
+        </div>
+        <ul id="userList" class="list"></ul>
+      </aside>
+
+      <div class="content">
+        <div id="userEmpty" class="empty">Seleziona una casella dalla lista.</div>
+        <div id="userDetail" class="hidden">
+          <div class="detail-head">
+            <div>
+              <h2 id="udName"></h2>
+              <div class="muted" id="udMail"></div>
+            </div>
+            <div class="toolbar">
+              <select id="udTemplate"><option value="">Carica da template…</option></select>
+              <select id="udVersions"><option value="">Versioni precedenti…</option></select>
+              <button id="udReload" class="btn" title="Rilegge la firma dalla casella">↻ Rileggi</button>
+              <button id="udDownload" class="btn" title="Scarica la firma (placeholder risolti) come file .html">⬇ Scarica HTML</button>
+            </div>
+          </div>
+          <div class="split">
+            <div class="pane">
+              <div class="pane-title">Codice HTML <span class="muted">· i placeholder vengono risolti al caricamento</span></div>
+              <textarea id="udEditor" spellcheck="false"></textarea>
+            </div>
+            <div class="pane">
+              <div class="pane-title">
+                <span id="udPvLabel">Anteprima</span><span id="udState" class="muted"></span><span id="udMissing" class="warn-text"></span>
+                <span class="spacer"></span>
+                <button id="udVisual" class="btn small" title="Rende l'anteprima modificabile: formattazione, link, immagini, tabelle e incolla da una mail. Il codice HTML si aggiorna automaticamente.">✎ Modifica visuale</button>
+              </div>
+              <iframe id="udPreview" sandbox="allow-same-origin" title="Anteprima firma"></iframe>
+            </div>
+          </div>
+          <div class="actions">
+            <label><input type="checkbox" id="udAutoNew"> Aggiungi ai nuovi messaggi</label>
+            <label><input type="checkbox" id="udAutoReply"> Aggiungi a risposte/inoltri</label>
+            <label><input type="checkbox" id="udSetText" checked> Imposta anche la versione testo</label>
+            <span class="spacer"></span>
+            <button id="udClear" class="btn danger-outline">Rimuovi firma</button>
+            <button id="udSave" class="btn primary">Carica sull'utente</button>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Attributi utente</h3>
+              <input id="attrSearch" type="search" placeholder="Filtra attributi…">
+              <span class="muted small">Clicca sul nome per inserire il placeholder nel punto del cursore (codice o editor visuale)</span>
+            </div>
+            <table class="attrs"><tbody id="attrTable"></tbody></table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== PANORAMICA ============================== -->
+    <section id="tab-overview" class="tab">
+      <div class="content full">
+        <div class="detail-head">
+          <div>
+            <h2>Panoramica firme</h2>
+            <div class="muted" id="ovInfo"></div>
+          </div>
+          <div class="toolbar">
+            <input id="ovSearch" type="search" placeholder="Cerca…">
+            <label><input type="checkbox" id="ovShowEmpty"> Mostra anche senza firma</label>
+            <button id="ovScan" class="btn primary">Scansiona tutte le caselle</button>
+          </div>
+        </div>
+        <div id="ovProgress" class="progress hidden"><div class="bar"></div><span></span></div>
+        <div id="ovGrid" class="grid"></div>
+      </div>
+    </section>
+
+    <!-- ============================== TEMPLATE ============================== -->
+    <section id="tab-templates" class="tab">
+      <aside class="sidebar">
+        <div class="side-head">
+          <div class="row">
+            <button id="tplNew" class="btn primary">+ Nuovo template</button>
+            <button id="tplImport" class="btn" title="Importa template da file JSON">Importa…</button>
+            <input id="tplImportFile" type="file" accept=".json,application/json" multiple hidden>
+          </div>
+        </div>
+        <ul id="tplList" class="list"></ul>
+      </aside>
+      <div class="content">
+        <div id="tplEmpty" class="empty">Crea un nuovo template o selezionane uno.</div>
+        <div id="tplDetail" class="hidden">
+          <div class="detail-head">
+            <input id="tplName" class="title-input" placeholder="Nome template">
+            <div class="toolbar">
+              <div class="userpick" title="Utente usato per l'anteprima con dati reali">
+                <button id="tplPrevU" class="btn small" title="Utente precedente (tra i destinatari dell'invio massivo, se presenti)">◀</button>
+                <input id="tplUserSearch" type="search" list="userDatalist" placeholder="Anteprima per l'utente… (cerca)">
+                <button id="tplNextU" class="btn small" title="Utente successivo">▶</button>
+              </div>
+              <select id="tplDownload" title="Scarica">
+                <option value="">⬇ Scarica…</option>
+                <option value="raw">Template HTML (con placeholder)</option>
+                <option value="user">Firma HTML dell'utente in anteprima</option>
+                <option value="json">Template JSON (per importarlo altrove)</option>
+              </select>
+              <button id="tplDup" class="btn">Duplica</button>
+              <button id="tplDel" class="btn danger-outline">Elimina</button>
+              <button id="tplSave" class="btn primary">Salva template</button>
+            </div>
+          </div>
+          <div class="split">
+            <div class="pane">
+              <div class="pane-title">Codice HTML del template</div>
+              <textarea id="tplEditor" spellcheck="false"></textarea>
+            </div>
+            <div class="pane">
+              <div class="pane-title">
+                <span id="tplPvLabel">Anteprima</span><span id="tplMissing" class="warn-text"></span>
+                <span class="spacer"></span>
+                <button id="tplVisual" class="btn small" title="Rende l'anteprima modificabile: formattazione, link, immagini, tabelle e incolla da una mail. Il codice HTML si aggiorna automaticamente.">✎ Modifica visuale</button>
+              </div>
+              <iframe id="tplPreview" sandbox="allow-same-origin" title="Anteprima template"></iframe>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Inserisci placeholder</h3>
+              <input id="chipSearch" type="search" placeholder="Cerca…">
+              <span class="muted small">Clic = <code>{{Nome}}</code> nel punto del cursore · Shift+clic = blocco condizionale <code>{{#Nome}}…{{/Nome}}</code></span>
+            </div>
+            <div id="chips" class="chips"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Invio massivo</h3><span class="muted small">usa il contenuto attuale dell'editor (anche se non salvato)</span></div>
+            <div class="row wrap">
+              <label><input type="radio" name="bulkTarget" value="selected" checked> Utenti selezionati (<span id="cntSel">0</span>)</label>
+              <label><input type="radio" name="bulkTarget" value="filtered"> Utenti visibili col filtro attuale (<span id="cntFil">0</span>)</label>
+              <label><input type="radio" name="bulkTarget" value="all"> Tutte le caselle (<span id="cntAll">0</span>)</label>
+            </div>
+            <div class="row wrap">
+              <label><input type="checkbox" id="bkAutoNew" checked> Aggiungi ai nuovi messaggi</label>
+              <label><input type="checkbox" id="bkAutoReply"> Aggiungi a risposte/inoltri</label>
+              <label><input type="checkbox" id="bkSetText" checked> Imposta anche la versione testo</label>
+              <label><input type="checkbox" id="bkSkipMissing"> Salta utenti con placeholder vuoti</label>
+            </div>
+            <div class="row">
+              <button id="bkCheck" class="btn">Verifica placeholder</button>
+              <button id="bkRun" class="btn primary">Applica template</button>
+              <button id="bkStop" class="btn danger-outline hidden">Interrompi</button>
+            </div>
+            <div id="bkProgress" class="progress hidden"><div class="bar"></div><span></span></div>
+            <div id="bkLog" class="log"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Pianificazioni</h3>
+              <span class="muted small">Riapplica automaticamente il template, ad esempio quando cambiano gli attributi degli utenti</span>
+              <span class="spacer"></span>
+              <button id="schedNew" class="btn small primary">+ Nuova pianificazione</button>
+            </div>
+            <table class="sched">
+              <thead><tr><th>Nome e destinatari</th><th>Frequenza</th><th>Prossima</th><th>Ultima esecuzione</th><th>Attiva</th><th></th></tr></thead>
+              <tbody id="schedBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== PLACEHOLDER ============================== -->
+    <section id="tab-placeholders" class="tab">
+      <div class="content full">
+        <div class="detail-head">
+          <div>
+            <h2>Placeholder personalizzati</h2>
+            <div class="muted">Associa un nome a un attributo utente (o a una combinazione di attributi). Gli attributi sono comunque utilizzabili direttamente, es. <code>{{Department}}</code>. Ogni tenant ha i propri placeholder.</div>
+          </div>
+          <div class="toolbar">
+            <label class="small muted">Esempio con</label>
+            <select id="phUser"></select>
+            <button id="phAdd" class="btn">+ Aggiungi</button>
+            <button id="phSave" class="btn primary">Salva placeholder</button>
+          </div>
+        </div>
+        <div class="card">
+          <table class="ph">
+            <thead><tr><th>Nome</th><th>Attributo o espressione</th><th>Valore di riserva</th><th>Valore d'esempio</th><th></th></tr></thead>
+            <tbody id="phBody"></tbody>
+          </table>
+          <datalist id="attrNamesList"></datalist>
+        </div>
+        <div class="card help">
+          <h3>Sintassi</h3>
+          <table class="syntax">
+            <tr><td><code>{{Nome}}</code></td><td>Valore del placeholder personalizzato o dell'attributo con quel nome (maiuscole/minuscole indifferenti).</td></tr>
+            <tr><td><code>{{Nome|testo}}</code></td><td>Se il valore è vuoto usa <i>testo</i>.</td></tr>
+            <tr><td><code>{{#Nome}} … {{/Nome}}</code></td><td>Il blocco compare solo se <i>Nome</i> è valorizzato (ideale per righe come “Cell.”).</td></tr>
+            <tr><td><code>{{^Nome}} … {{/Nome}}</code></td><td>Il blocco compare solo se <i>Nome</i> è vuoto.</td></tr>
+            <tr><td>Espressione</td><td>Il nome di un attributo (<code>MobilePhone</code>) oppure una combinazione: <code>{{StreetAddress}}, {{PostalCode}} {{City}}</code>. Virgole e trattini rimasti in testa o in coda vengono rimossi.</td></tr>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== STORICO ============================== -->
+    <section id="tab-history" class="tab">
+      <div class="content full">
+        <div class="detail-head">
+          <div>
+            <h2>Storico modifiche</h2>
+            <div class="muted">Tutte le modifiche a firme, attributi utente, template, placeholder e pianificazioni del tenant. Clicca una riga per i dettagli (prima/dopo).</div>
+          </div>
+          <div class="toolbar">
+            <input id="hsSearch" type="search" placeholder="Cerca casella, utente, azione…">
+            <select id="hsAction">
+              <option value="">Tutte le azioni</option>
+              <option value="signature">Firme</option>
+              <option value="user">Attributi e caselle</option>
+              <option value="users.sync">Sincronizzazioni</option>
+              <option value="template">Template</option>
+              <option value="placeholders">Placeholder</option>
+              <option value="schedule">Pianificazioni</option>
+              <option value="tenant">Tenant</option>
+            </select>
+            <select id="hsSource">
+              <option value="">Tutte le origini</option>
+              <option value="manual">Manuale</option>
+              <option value="bulk">Massivo</option>
+              <option value="schedule">Pianificato</option>
+              <option value="sync">Sincronizzazione</option>
+              <option value="scan">Scansione</option>
+            </select>
+          </div>
+        </div>
+        <div class="card flush">
+          <table class="history">
+            <thead><tr><th>Data</th><th>Azione</th><th>Casella</th><th>Dettagli</th><th>Origine</th><th>Utente</th></tr></thead>
+            <tbody id="hsBody"></tbody>
+          </table>
+        </div>
+        <div class="center"><button id="hsMore" class="btn hidden">Carica altri</button></div>
+      </div>
+    </section>
+
+    <!-- ============================== TENANT ============================== -->
+    <section id="tab-tenants" class="tab">
+      <aside class="sidebar">
+        <div class="side-head"><button id="tnNew" class="btn primary">+ Nuovo tenant</button></div>
+        <ul id="tnList" class="list"></ul>
+      </aside>
+      <div class="content">
+        <div id="tnEmpty" class="empty">Seleziona un tenant o creane uno nuovo.</div>
+        <div id="tnDetail" class="hidden narrow">
+          <div class="detail-head"><div><h2 id="tnTitle"></h2><div class="muted small" id="tnLastError"></div></div></div>
+          <div id="tnDemoNote" class="note hidden">Tenant dimostrativo: usa dati fittizi e non si connette a Microsoft 365.</div>
+          <div class="card">
+            <h3>Dati del tenant</h3>
+            <div class="form">
+              <label>Nome visualizzato<input id="tnName" placeholder="Cliente S.p.A."></label>
+              <label>Dominio del tenant (organization)<input id="tnOrg" placeholder="cliente.onmicrosoft.com"></label>
+              <label>Application (client) ID della registrazione app<input id="tnAppId" placeholder="00000000-0000-0000-0000-000000000000"></label>
+            </div>
+            <div class="row end"><button id="tnSave" class="btn primary">Salva</button></div>
+          </div>
+          <div id="tnCertCard" class="card">
+            <h3>Certificato per l'autenticazione</h3>
+            <p id="tnCertStatus" class="small"></p>
+            <div class="row wrap">
+              <button id="tnGenCert" class="btn">Genera nuovo certificato</button>
+              <button id="tnCerDownload" class="btn hidden">⬇ Scarica certificato pubblico (.cer)</button>
+            </div>
+            <div class="props-sub">Oppure carica un certificato esistente (.pfx)</div>
+            <div class="row wrap">
+              <input id="tnPfx" type="file" accept=".pfx,.p12">
+              <input id="tnPfxPwd" type="password" placeholder="Password del PFX" autocomplete="new-password">
+              <button id="tnUpload" class="btn">Carica PFX</button>
+            </div>
+          </div>
+          <div id="tnTestCard" class="card">
+            <h3>Verifica connessione</h3>
+            <div class="row"><button id="tnTest" class="btn primary">Verifica connessione</button><span id="tnTestResult" class="small"></span></div>
+          </div>
+          <details class="card guide" open>
+            <summary><h3>Come preparare il tenant (una volta per tenant)</h3></summary>
+            <ol>
+              <li>In <b>Microsoft Entra admin center › Registrazioni app</b> crea una nuova registrazione (tipo account: <i>solo questa organizzazione</i>). Copia <b>ID applicazione (client)</b> qui sopra.</li>
+              <li>In <b>Autorizzazioni API › Aggiungi autorizzazione › API usate dall'organizzazione</b> cerca <b>Office 365 Exchange Online</b> › <i>Autorizzazioni applicazione</i> › <code>Exchange.ManageAsApp</code>. Poi premi <b>Concedi consenso amministratore</b>.</li>
+              <li>Premi <b>Genera nuovo certificato</b> e scarica il <b>.cer</b>. Nella registrazione app apri <b>Certificati e segreti › Certificati › Carica certificato</b> e caricalo.</li>
+              <li>In <b>Ruoli e amministratori</b> assegna all'app (cercandola per nome) il ruolo <b>Exchange Administrator</b>.</li>
+              <li>Inserisci il <b>dominio del tenant</b> (es. <code>cliente.onmicrosoft.com</code>), salva e premi <b>Verifica connessione</b>. La propagazione dei permessi può richiedere alcuni minuti.</li>
+            </ol>
+          </details>
+          <div class="row end"><button id="tnDelete" class="btn danger-outline">Elimina tenant</button></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== IMPOSTAZIONI ============================== -->
+    <section id="tab-settings" class="tab">
+      <div class="content full narrow">
+        <div class="detail-head"><div><h2>Impostazioni</h2><div class="muted">Accesso all'applicazione, utenti e aggiornamenti.</div></div></div>
+
+        <div class="card">
+          <h3>Accesso con OAuth</h3>
+          <div class="cols">
+            <div id="stMsBox" class="subcard">
+              <label class="chk"><input type="checkbox" id="stMsEnabled"> <b>Microsoft 365 / Entra ID</b></label>
+              <div id="stMsEnv" class="small muted hidden">Configurato tramite variabili d'ambiente.</div>
+              <label>Application (client) ID<input id="stMsClientId"></label>
+              <label>Client secret<input id="stMsSecret" type="password" autocomplete="new-password"></label>
+              <label>Tenant ID o dominio (vuoto = qualsiasi organizzazione)<input id="stMsTenant" placeholder="contoso.onmicrosoft.com"></label>
+              <label>URI di reindirizzamento da registrare (piattaforma Web)
+                <span class="copy"><input id="stMsRedirect" readonly><button class="btn small" data-copy="#stMsRedirect">Copia</button></span></label>
+            </div>
+            <div id="stGgBox" class="subcard">
+              <label class="chk"><input type="checkbox" id="stGgEnabled"> <b>Google Workspace</b></label>
+              <div id="stGgEnv" class="small muted hidden">Configurato tramite variabili d'ambiente.</div>
+              <label>Client ID<input id="stGgClientId"></label>
+              <label>Client secret<input id="stGgSecret" type="password" autocomplete="new-password"></label>
+              <label>Dominio Workspace consentito (hd)<input id="stGgDomain" placeholder="azienda.it"></label>
+              <label>URI di reindirizzamento autorizzato
+                <span class="copy"><input id="stGgRedirect" readonly><button class="btn small" data-copy="#stGgRedirect">Copia</button></span></label>
+            </div>
+          </div>
+          <div class="cols">
+            <label>Email autorizzate (una per riga)<textarea id="stEmails" rows="3" placeholder="mario.rossi@azienda.it"></textarea></label>
+            <label>Domini autorizzati (uno per riga)<textarea id="stDomains" rows="3" placeholder="azienda.it"></textarea></label>
+          </div>
+          <p class="small muted">Senza elenchi sono ammessi solo gli account del tenant Microsoft indicato o del dominio Google indicato. Con <code>organizations</code>/vuoto è obbligatorio un elenco.</p>
+          <label class="chk"><input type="checkbox" id="stLocal"> Consenti l'accesso locale con l'utente <code>admin</code></label>
+          <div class="row end"><button id="stSave" class="btn primary">Salva impostazioni di accesso</button></div>
+        </div>
+
+        <div id="stPwdCard" class="card">
+          <h3>Password dell'utente locale <code>admin</code></h3>
+          <div class="row wrap">
+            <input id="stPwd1" type="password" placeholder="Nuova password (min. 10 caratteri)" autocomplete="new-password">
+            <input id="stPwd2" type="password" placeholder="Ripeti la password" autocomplete="new-password">
+            <button id="stPwdSave" class="btn">Cambia password</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Utenti dell'applicazione</h3>
+          <table class="history"><thead><tr><th>Email</th><th>Nome</th><th>Provider</th><th>Ultimo accesso</th><th>Abilitato</th></tr></thead><tbody id="stUsers"></tbody></table>
+        </div>
+
+        <div class="card">
+          <h3>Aggiornamenti</h3>
+          <p>Versione installata: <b id="stVersion"></b></p>
+          <p id="stUpdateInfo" class="small"></p>
+          <button id="stCheckUpdate" class="btn">Controlla aggiornamenti</button>
+        </div>
+
+        <div class="card">
+          <h3>Registro di sistema</h3>
+          <table class="history"><thead><tr><th>Data</th><th>Evento</th><th>Utente</th><th>Dettagli</th></tr></thead><tbody id="stLog"></tbody></table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================== DIALOG ============================== -->
+  <dialog id="dlgSchedule" class="wide">
+    <h3 id="scTitle">Pianificazione</h3>
+    <div class="form">
+      <label>Nome<input id="scName"></label>
+      <div class="cols">
+        <label>Frequenza
+          <select id="scFreq">
+            <option value="hourly">Ogni ora</option>
+            <option value="daily">Ogni giorno</option>
+            <option value="weekdays">Dal lunedì al venerdì</option>
+            <option value="weekly">Ogni settimana</option>
+            <option value="monthly">Ogni mese</option>
+            <option value="custom">Personalizzata (cron)</option>
+          </select>
+        </label>
+        <label id="scTimeRow">Ora<input id="scTime" type="time" value="02:00"></label>
+        <label id="scMinuteRow" class="hidden">Minuto<input id="scMinute" type="number" min="0" max="59" value="0"></label>
+        <label id="scDowRow" class="hidden">Giorno
+          <select id="scDow"><option value="1">Lunedì</option><option value="2">Martedì</option><option value="3">Mercoledì</option><option value="4">Giovedì</option><option value="5">Venerdì</option><option value="6">Sabato</option><option value="0">Domenica</option></select>
+        </label>
+        <label id="scDomRow" class="hidden">Giorno del mese<input id="scDom" type="number" min="1" max="31" value="1"></label>
+      </div>
+      <label>Espressione cron <span class="muted small">(minuto ora giorno mese giorno-settimana, fuso orario del server)</span><input id="scCron"></label>
+      <div id="scNext" class="small"></div>
+      <div class="props-sub">Destinatari</div>
+      <div class="row wrap">
+        <label><input type="radio" name="scTarget" value="all" checked> Tutte le caselle</label>
+        <label><input type="radio" name="scTarget" value="filter"> Caselle con attributo…</label>
+        <label><input type="radio" name="scTarget" value="list"> Caselle specifiche</label>
+        <label>Tipo<select id="scType"><option value="all">Utenti e condivise</option><option value="UserMailbox">Solo utenti</option><option value="SharedMailbox">Solo condivise</option></select></label>
+      </div>
+      <div id="scFilterRow" class="row hidden">
+        <input id="scAttr" list="attrNamesList" placeholder="Attributo (es. Department)">
+        <input id="scValue" placeholder="contiene… (vuoto = valorizzato)">
+      </div>
+      <div id="scListInfo" class="row hidden small">
+        <span><b id="scListCount">0</b> caselle</span>
+        <button id="scUseSelection" class="btn small">Usa la selezione attuale della scheda Utenti</button>
+      </div>
+      <div class="props-sub">Opzioni</div>
+      <div class="row wrap">
+        <label><input type="checkbox" id="sc_refreshUsers"> Sincronizza gli attributi utente prima di applicare</label>
+        <label><input type="checkbox" id="sc_onlyChanged"> Applica solo se la firma risultante è cambiata</label>
+        <label><input type="checkbox" id="sc_autoNew"> Aggiungi ai nuovi messaggi</label>
+        <label><input type="checkbox" id="sc_autoReply"> Aggiungi a risposte/inoltri</label>
+        <label><input type="checkbox" id="sc_setText"> Imposta anche la versione testo</label>
+        <label><input type="checkbox" id="sc_skipMissing"> Salta utenti con placeholder vuoti</label>
+      </div>
+      <label class="chk"><input type="checkbox" id="scEnabled"> Pianificazione attiva</label>
+    </div>
+    <div class="row end">
+      <button id="scCancel" class="btn">Annulla</button>
+      <button id="scSave" class="btn primary">Salva</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlgHistory" class="wide">
+    <h3 id="hdTitle"></h3>
+    <div id="hdMeta" class="muted small"></div>
+    <div id="hdBody"></div>
+    <div class="row end">
+      <button id="hdLoadOld" class="btn hidden">Carica “prima” nell'editor</button>
+      <button id="hdLoadNew" class="btn hidden">Carica “dopo” nell'editor</button>
+      <button id="hdClose" class="btn primary">Chiudi</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlgUpdate" class="wide">
+    <h3 id="upTitle"></h3>
+    <div id="upCurrent" class="muted small"></div>
+    <div id="upLog" class="changelog"></div>
+    <p id="upManual" class="note small hidden">L'aggiornamento automatico è disponibile solo con l'immagine Docker. Aggiorna con <code>docker compose pull &amp;&amp; docker compose up -d</code>.</p>
+    <div class="row end">
+      <button id="upClose" class="btn">Più tardi</button>
+      <button id="upApply" class="btn primary">Aggiorna ora</button>
+    </div>
+  </dialog>
+
+  <datalist id="userDatalist"></datalist>
+  <div id="busy" class="busy hidden"><div class="spinner"></div><div id="busyText">Attendere…</div></div>
+  <div id="toasts"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/xml/xml.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/css/css.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/htmlmixed/htmlmixed.min.js"></script>
+  <script src="engine.js"></script>
+  <script src="editor.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
