@@ -66,7 +66,7 @@ cp .env.example .env        # imposta almeno BASE_URL e ADMIN_PASSWORD
 docker compose up -d        # usa l'immagine pubblicata su GHCR (oppure: docker compose up -d --build)
 ```
 
-Apri `BASE_URL` (predefinito `http://localhost:8080`) e accedi con l'utente **`admin`** e la password di `ADMIN_PASSWORD`. Se non l'hai impostata, ne viene generata una al primo avvio e stampata nei log (`docker compose logs`).
+Apri `BASE_URL` (predefinito `http://localhost:8080`; la porta si cambia con `PORT` nel file `.env`) e accedi con l'utente **`admin`** e la password di `ADMIN_PASSWORD`. Se non l'hai impostata, ne viene generata una al primo avvio e stampata nei log (`docker compose logs`).
 
 In produzione pubblica l'app dietro un reverse proxy con HTTPS (Traefik, Caddy, Nginx…). Imposta `BASE_URL=https://…` e `TRUST_PROXY=true`.
 
@@ -76,6 +76,7 @@ Per provare l'applicazione senza collegare un tenant avvia con `DEMO=true`: vien
 
 | Variabile | Descrizione |
 |---|---|
+| `PORT` | Porta dell'interfaccia web, sia nel container sia sull'host (predefinita `8080`) |
 | `BASE_URL` | URL pubblico dell'app, usato per gli URI di reindirizzamento OAuth |
 | `TRUST_PROXY` | `true` se dietro un reverse proxy |
 | `APP_SECRET` | Chiave di cifratura dei segreti. Se vuota viene generata nel volume. **Non cambiarla** dopo l'uso |

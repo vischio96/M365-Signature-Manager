@@ -40,6 +40,21 @@ jobs:
           done
           curl -fsS http://localhost:8080/healthz
 
+      - name: Porta personalizzata (PORT)
+        run: |
+          docker run -d --name msm-port -p 9090:9090 -e PORT=9090 -e DEMO=true -e ADMIN_PASSWORD=ci-password-123 msm:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:9090/healthz; then echo; break; fi
+            sleep 2
+          done
+          curl -fsS http://localhost:9090/healthz
+          docker rm -f msm-port
+          cp .env.example .env
+          sed -i 's/^PORT=.*/PORT=9191/' .env
+          docker compose config | grep -E 'published: "?9191"?'
+          docker compose config | grep -E 'target: 9191'
+          rm .env
+
       - name: Worker PowerShell (protocollo e modulo Exchange)
         run: |
           out=$(echo '{"id":1,"cmd":"ping"}' | docker exec -i msm pwsh -NoLogo -NoProfile -File /app/app/ps/worker.ps1)

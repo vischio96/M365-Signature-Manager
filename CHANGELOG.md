@@ -2,6 +2,11 @@
 
 Tutte le modifiche rilevanti del progetto. Il formato segue [Keep a Changelog](https://keepachangelog.com/it-IT/1.1.0/) e il [versionamento semantico](https://semver.org/lang/it/).
 
+## [1.1.0] - 2026-12-09
+
+### Aggiunto
+- Variabile `PORT` nel file `.env` per scegliere la porta dell'interfaccia web: `docker-compose.yml` la usa sia nel container sia nella porta pubblicata sull'host (predefinita `8080`).
+
 ## [1.0.0] - 2026-12-09
 
 Prima versione pubblica.

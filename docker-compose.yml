@@ -6,7 +6,8 @@ services:
     restart: unless-stopped
     init: true
     ports:
-      - "8080:8080"
+      # La porta si imposta con PORT nel file .env (predefinita 8080)
+      - "${PORT:-8080}:${PORT:-8080}"
     env_file:
       - .env
     volumes:
