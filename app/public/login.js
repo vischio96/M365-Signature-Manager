@@ -1,23 +1,43 @@
 'use strict';
 (async function () {
   const $ = s => document.querySelector(s);
-  const err = new URLSearchParams(location.search).get('error');
   const showError = msg => { $('#loginError').textContent = msg; $('#loginError').classList.remove('hidden'); };
+  const err = new URLSearchParams(location.search).get('error');
   if (err) showError(err);
 
   let p = { microsoft: false, google: false, local: true, demo: false };
-  try { p = await (await fetch('/auth/providers')).json(); } catch { /* usa i valori predefiniti */ }
+  try { p = await (await fetch('/auth/providers')).json(); } catch { /* valori predefiniti */ }
+
+  const msLogo = '<span class="ms-logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span>';
+  const gLogo = '<svg class="g-logo" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
 
   const buttons = [];
-  if (p.microsoft) buttons.push('<a class="btn oauth-btn" href="/auth/login/microsoft"><span class="ms-logo"><i></i><i></i><i></i><i></i></span>Accedi con Microsoft 365</a>');
-  if (p.google) buttons.push('<a class="btn oauth-btn" href="/auth/login/google"><span class="g-logo">G</span>Accedi con Google Workspace</a>');
+  if (p.microsoft) buttons.push(`<a class="oauth-btn" href="/auth/login/microsoft">${msLogo}<span>Accedi con Microsoft 365</span></a>`);
+  if (p.google) buttons.push(`<a class="oauth-btn" href="/auth/login/google">${gLogo}<span>Accedi con Google Workspace</span></a>`);
   $('#oauthButtons').innerHTML = buttons.join('');
-  $('#localForm').classList.toggle('hidden', !p.local);
-  $('#divider').classList.toggle('hidden', !(p.local && buttons.length));
+
+  if (p.local) {
+    if (buttons.length) {
+      // con OAuth configurato l'accesso locale è un'opzione secondaria (emergenza)
+      $('#showLocal').classList.remove('hidden');
+      $('#showLocal').addEventListener('click', () => {
+        $('#showLocal').classList.add('hidden');
+        $('#localForm').classList.remove('hidden');
+        $('#lgPwd').focus();
+      });
+    } else {
+      $('#localForm').classList.remove('hidden');
+      $('#lgPwd').focus();
+    }
+  }
+  if (!buttons.length && !p.local) $('#noMethods').classList.remove('hidden');
   $('#demoHint').classList.toggle('hidden', !p.demo);
 
   $('#localForm').addEventListener('submit', async e => {
     e.preventDefault();
+    const btn = $('#localForm button[type=submit]');
+    btn.disabled = true;
+    btn.textContent = 'Accesso in corso…';
     try {
       const r = await fetch('/auth/local', {
         method: 'POST',
@@ -29,6 +49,8 @@
       location.href = '/';
     } catch (ex) {
       showError(ex.message);
+      btn.disabled = false;
+      btn.textContent = 'Accedi';
     }
   });
 })();

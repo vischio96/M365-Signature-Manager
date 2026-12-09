@@ -32,6 +32,13 @@ await page.click('#localForm button[type=submit]');
 await page.waitForSelector('#userList li[data-id]');
 await closeUpdateDialog();
 
+// menu dei tenant: stato roaming e voce "Aggiungi tenant"
+await page.waitForFunction(() => [...document.querySelectorAll('#tenantSelect option')].some(o => o.textContent.includes('roaming posticipate')));
+const opts = await page.locator('#tenantSelect option').allTextContents();
+if (!opts.some(o => o.includes('Aggiungi tenant'))) throw new Error('Voce "Aggiungi tenant" mancante nel menu dei tenant');
+// gli utenti disabilitati non compaiono nella lista predefinita
+if (await page.locator('#userList li.disabled').count()) throw new Error('Utenti disabilitati visibili con il filtro "Abilitati"');
+
 // ---- utenti: editor HTML + anteprima + attributi
 await page.click('#userList li[data-id] >> nth=0');
 await page.waitForSelector('#userDetail:not(.hidden)');
@@ -53,9 +60,19 @@ await shot('04-editor-tabelle');
 await page.click('#tab-users .props [data-x]');
 await page.click('#udVisual');
 
-// ---- panoramica
+// ---- panoramica (formato esteso, solo utenti abilitati)
 await tab('overview');
+await page.waitForSelector('#ovGrid .sigrow');
+if (await page.locator('#ovGrid .sigrow[data-id^="pradeep."]').count()) throw new Error('Utente disabilitato presente in panoramica');
 await shot('05-panoramica', 1500);
+
+// ---- utenti disabilitati
+await tab('users');
+await page.selectOption('#statusFilter', 'disabled');
+await page.click('#userList li[data-id] >> nth=0');
+await page.waitForSelector('#udDisabledNote:not(.hidden)');
+await shot('15-utente-disabilitato', 1000);
+await page.selectOption('#statusFilter', 'enabled');
 
 // ---- template con anteprima su utente reale e invio massivo
 await tab('templates');
@@ -91,6 +108,8 @@ await page.click('#hdClose');
 await tab('tenants');
 await page.click('#tnNew');
 await shot('13-tenant');
+await page.locator('.step').nth(3).scrollIntoViewIfNeeded();
+await shot('16-tenant-guida-ruolo');
 
 // ---- impostazioni
 await tab('settings');

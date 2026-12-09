@@ -50,6 +50,19 @@ await step('utenti e attributi', async () => {
   assert.ok(users.length >= 10);
   assert.ok(users[0].attributes.PrimarySmtpAddress);
 });
+await step('utenti disabilitati', async () => {
+  assert.ok(users.some(x => x.disabled), 'il seed demo dovrebbe avere un utente disabilitato');
+  const u = users.find(x => x.type === 'UserMailbox' && !x.disabled);
+  await call('PUT', `/api/t/${tid}/mailboxes/disabled`, { ids: [u.id], disabled: true });
+  let r = await call('GET', `/api/t/${tid}/users`);
+  assert.equal(r.users.find(x => x.id === u.id).disabled, true);
+  const h = await call('GET', `/api/t/${tid}/history?mailbox=${encodeURIComponent(u.id)}&action=user.disabled`);
+  assert.equal(h.length, 1);
+  await call('PUT', `/api/t/${tid}/mailboxes/disabled`, { ids: [u.id], disabled: false });
+  r = await call('GET', `/api/t/${tid}/users`);
+  assert.equal(r.users.find(x => x.id === u.id).disabled, false);
+  await call('PUT', `/api/t/${tid}/mailboxes/disabled`, { ids: [] , disabled: true }, { expect: 400 });
+});
 await step('lettura e scrittura firma con storico', async () => {
   const u = users.find(x => x.type === 'UserMailbox');
   const sig = await call('GET', `/api/t/${tid}/signature?id=${encodeURIComponent(u.id)}`);
@@ -90,6 +103,8 @@ await step('pianificazione: anteprima cron, creazione ed esecuzione', async () =
   assert.ok(done, 'la pianificazione non è terminata');
   assert.equal(done.lastStatus, 'ok');
   assert.ok(done.lastSummary.applied > 0);
+  const disabledCount = users.filter(x => x.disabled).length;
+  assert.equal(done.lastSummary.targets, users.length - disabledCount, 'le caselle disabilitate devono essere escluse');
   const again = await call('POST', `/api/t/${tid}/schedules/${s.id}/run`, {});
   assert.equal(again.started, true);
 });

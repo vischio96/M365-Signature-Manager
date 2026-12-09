@@ -93,15 +93,55 @@ L'elenco completo è in [`.env.example`](.env.example).
 
 ## Collegare un tenant Microsoft 365
 
-Nella scheda **Tenant** premi **+ Nuovo tenant**, inserisci un nome e salva. Poi, una sola volta per ogni tenant:
+Nella scheda **Tenant** premi **+ Nuovo tenant**, inserisci un nome e salva. Puoi farlo anche dal menu dei tenant in alto, con **＋ Aggiungi tenant…**. La stessa guida è disponibile nella scheda Tenant.
 
-1. **Microsoft Entra admin center › Registrazioni app › Nuova registrazione** (account solo di questa organizzazione). Copia l'**ID applicazione (client)** nel campo *Application ID*.
-2. **Autorizzazioni API › Aggiungi autorizzazione › API usate dall'organizzazione › Office 365 Exchange Online › Autorizzazioni applicazione ›** `Exchange.ManageAsApp`. Poi premi **Concedi consenso amministratore**.
-3. Nell'app premi **Genera nuovo certificato** e scarica il **.cer**. In Entra apri **Certificati e segreti › Certificati › Carica certificato** e caricalo. In alternativa puoi caricare un tuo `.pfx`.
-4. **Ruoli e amministratori ›** assegna all'app il ruolo **Exchange Administrator**.
-5. Inserisci il **dominio del tenant** (es. `cliente.onmicrosoft.com`), salva e premi **Verifica connessione**. La propagazione dei permessi può richiedere alcuni minuti.
+Serve un account **Amministratore globale** nel tenant da collegare, oppure *Amministratore applicazioni cloud* per i passaggi 1–3 e *Amministratore ruoli con privilegi* per il passaggio 4. Console: [entra.microsoft.com](https://entra.microsoft.com).
+
+**1. Registra l'applicazione**
+1. **Identità › Applicazioni › Registrazioni app › + Nuova registrazione**.
+2. Nome, ad esempio `Signature Manager`. Tipi di account: *Solo account in questa directory organizzativa*. Lascia vuoto l'URI di reindirizzamento e premi **Registra**.
+3. Nella **Panoramica** copia l'**ID applicazione (client)** nel campo *Application ID*.
+4. Il **dominio del tenant** è il dominio `…onmicrosoft.com` (**Identità › Panoramica**).
+
+**2. Concedi il permesso Exchange**
+1. **Autorizzazioni API › + Aggiungi un'autorizzazione**.
+2. Scheda **API usate dalla mia organizzazione**: cerca **Office 365 Exchange Online** (non *Microsoft Graph*).
+3. **Autorizzazioni applicazione › Exchange ›** `Exchange.ManageAsApp` **› Aggiungi autorizzazioni**.
+4. **Concedi consenso amministratore per &lt;tenant&gt;**: lo stato deve diventare verde, *Concesso*.
+
+**3. Carica il certificato**
+1. Nell'app premi **Genera nuovo certificato** e poi **Scarica certificato pubblico (.cer)**. In alternativa puoi caricare un tuo `.pfx`.
+2. In Entra: **Certificati e segreti › Certificati › Carica certificato**, seleziona il `.cer` e premi **Aggiungi**.
+3. Controlla che l'identificazione personale (thumbprint) coincida con quella mostrata dall'app.
+
+**4. Assegna il ruolo Amministratore di Exchange all'app**
+1. **Identità › Ruoli e amministratori › Ruoli e amministratori**. Il ruolo si assegna da qui, non dalla registrazione app.
+2. Cerca **Exchange** e apri **Amministratore di Exchange** (*Exchange Administrator*).
+3. **+ Aggiungi assegnazioni › Nessun membro selezionato**: cerca l'app con il nome della registrazione, selezionala e premi **Seleziona**.
+4. **Senza PIM**: premi **Aggiungi**. **Con PIM** (Entra ID P2): premi **Avanti**, scegli **Attiva** e **Assegnata in modo permanente** (non *Idonea*), inserisci una motivazione e premi **Assegna**.
+5. Verifica in **Applicazioni aziendali ›** la tua app **› Ruoli e amministratori**: il ruolo deve risultare attivo.
+
+Se l'app non compare nella ricerca, apri la registrazione app › **Panoramica** e clicca *Applicazione gestita nella directory locale*: così l'applicazione aziendale viene creata.
+
+In alternativa puoi assegnare il ruolo da PowerShell, con il modulo `Microsoft.Graph`:
+
+```powershell
+Connect-MgGraph -Scopes "RoleManagement.ReadWrite.Directory","Application.Read.All"
+$sp   = Get-MgServicePrincipal -Filter "appId eq '<APPLICATION-ID>'"
+$role = Get-MgRoleManagementDirectoryRoleDefinition -Filter "displayName eq 'Exchange Administrator'"
+New-MgRoleManagementDirectoryRoleAssignment -PrincipalId $sp.Id -RoleDefinitionId $role.Id -DirectoryScopeId "/"
+```
+
+**5. Collega il tenant**
+Inserisci dominio e Application ID, premi **Salva** e poi **Verifica connessione**. Ruolo e permessi possono impiegare **da qualche minuto fino a circa 30 minuti** per diventare effettivi.
 
 Il certificato generato dura 2 anni. La scadenza è visibile nella scheda Tenant.
+
+Il menu dei tenant in alto mostra accanto a ogni nome lo stato delle roaming signatures: *✓ posticipate*, *⚠ attive* oppure *○ da configurare*.
+
+### Utenti disabilitati
+
+Dalla scheda **Utenti** puoi **disabilitare** singole caselle oppure quelle selezionate, ad esempio ex dipendenti o account di servizio. Le caselle disabilitate sono escluse da panoramica, invii massivi e pianificazioni, e restano consultabili con il filtro *Disabilitati*. L'account Microsoft 365 non viene modificato. Abilitazioni e disabilitazioni sono registrate nello storico.
 
 ## Accesso con OAuth
 
@@ -189,8 +229,10 @@ Le versioni seguono il [versionamento semantico](https://semver.org/lang/it/) e 
 | ![](docs/screenshots/09-placeholder.png) | ![](docs/screenshots/10-storico.png) |
 | **Confronto prima/dopo** | **Attributi modificati** |
 | ![](docs/screenshots/11-storico-dettaglio.png) | ![](docs/screenshots/12-storico-attributi.png) |
-| **Configurazione tenant** | **Impostazioni** |
-| ![](docs/screenshots/13-tenant.png) | ![](docs/screenshots/14-impostazioni.png) |
+| **Configurazione tenant** | **Guida: assegnazione del ruolo** |
+| ![](docs/screenshots/13-tenant.png) | ![](docs/screenshots/16-tenant-guida-ruolo.png) |
+| **Utente disabilitato** | **Impostazioni** |
+| ![](docs/screenshots/15-utente-disabilitato.png) | ![](docs/screenshots/14-impostazioni.png) |
 
 Gli screenshot sono generati automaticamente dalla CI con il tenant dimostrativo (`DEMO=true`), che usa i dati fittizi dell'organizzazione di esempio *Contoso*.
 

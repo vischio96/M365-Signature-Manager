@@ -34,6 +34,7 @@ const SIG_LABEL = { yes: 'Firma impostata', no: 'Nessuna firma', unknown: 'Non v
 const ACTION_LABELS = {
   'signature.set': 'Firma impostata', 'signature.clear': 'Firma rimossa', 'signature.detected': 'Modifica esterna rilevata',
   'user.attributes': 'Attributi utente modificati', 'user.added': 'Casella aggiunta', 'user.removed': 'Casella rimossa',
+  'user.disabled': 'Utente disabilitato', 'user.enabled': 'Utente riabilitato',
   'users.sync': 'Sincronizzazione utenti', 'template.created': 'Template creato', 'template.saved': 'Template modificato',
   'template.deleted': 'Template eliminato', 'placeholders.saved': 'Placeholder modificati', 'schedule.created': 'Pianificazione creata',
   'schedule.updated': 'Pianificazione modificata', 'schedule.deleted': 'Pianificazione eliminata', 'schedule.run': 'Pianificazione eseguita',
@@ -137,15 +138,30 @@ let pvTpl;
 /* =========================================================================
    Tenant attivo
    ========================================================================= */
+/** Etichetta del tenant nel menu: nome + stato delle roaming signatures. */
+function tenantOptionLabel(t) {
+  const name = t.name + (t.demo && !/demo/i.test(t.name) ? ' (demo)' : '');
+  if (!t.demo && (!t.hasCert || !t.appId || !t.organization)) return `${name}  ·  ○ da configurare`;
+  if (t.roamingPostponed === true) return `${name}  ·  ✓ roaming posticipate`;
+  if (t.roamingPostponed === false) return `${name}  ·  ⚠ roaming attive`;
+  return `${name}  ·  roaming ?`;
+}
+
+function renderTenantSelect() {
+  const sel = $('#tenantSelect');
+  sel.innerHTML = (S.tenants.length
+    ? S.tenants.map(t => `<option value="${t.id}">${esc(tenantOptionLabel(t))}</option>`).join('')
+    : '<option value="">Nessun tenant</option>') +
+    '<option disabled>──────────</option><option value="__new__">＋ Aggiungi tenant…</option>';
+  if (S.tenantId && S.tenants.some(t => t.id === S.tenantId)) sel.value = String(S.tenantId);
+}
+
 async function loadTenants() {
   S.tenants = (await api('GET', '/api/tenants')) || [];
-  const sel = $('#tenantSelect');
-  sel.innerHTML = S.tenants.length
-    ? S.tenants.map(t => `<option value="${t.id}">${esc(t.name)}${t.demo && !/demo/i.test(t.name) ? ' (demo)' : ''}</option>`).join('')
-    : '<option value="">Nessun tenant</option>';
+  renderTenantSelect();
   renderTenantList();
   $('#noTenantBanner').classList.toggle('hidden', S.tenants.length > 0);
-  if (S.tenantId && S.tenants.some(t => t.id === S.tenantId)) { sel.value = S.tenantId; return; }
+  if (S.tenantId && S.tenants.some(t => t.id === S.tenantId)) return;
   let saved = null;
   try { saved = Number(localStorage.getItem('msm-tenant')); } catch { /* storage non disponibile */ }
   const pick = S.tenants.find(t => t.id === saved) || S.tenants[0];
@@ -196,6 +212,8 @@ async function loadOrgConfig() {
     const c = await tapi('GET', '/orgconfig');
     if (tid !== S.tenantId) return;
     S.roaming = !c.postponeRoaming;
+    const cur = currentTenant();
+    if (cur && cur.roamingPostponed !== !!c.postponeRoaming) { cur.roamingPostponed = !!c.postponeRoaming; renderTenantSelect(); }
     const b = $('#roamingBadge');
     b.classList.remove('hidden');
     b.textContent = c.postponeRoaming ? 'Roaming: posticipate' : 'Roaming: attive';
@@ -267,9 +285,12 @@ function filteredUsers() {
   const q = $('#userSearch').value.trim().toLowerCase();
   const sf = $('#sigFilter').value;
   const tf = $('#typeFilter').value;
+  const stf = $('#statusFilter').value;
   const an = $('#attrFilterName').value;
   const av = $('#attrFilterValue').value.trim().toLowerCase();
   return S.users.filter(u => {
+    if (stf === 'enabled' && u.disabled) return false;
+    if (stf === 'disabled' && !u.disabled) return false;
     if (q && !(`${u.displayName} ${u.id} ${u.upn}`.toLowerCase().includes(q))) return false;
     if (tf !== 'all' && u.type !== tf) return false;
     if (sf !== 'all' && sigState(u) !== sf) return false;
@@ -286,9 +307,10 @@ function renderUserList() {
   S.visible = list;
   $('#userList').innerHTML = list.map(u => {
     const st = sigState(u);
-    return `<li data-id="${esc(u.id)}" class="${S.currentUser === u.id ? 'active' : ''}">
+    return `<li data-id="${esc(u.id)}" class="${S.currentUser === u.id ? 'active' : ''}${u.disabled ? ' disabled' : ''}">
       <input type="checkbox" ${S.selected.has(u.id) ? 'checked' : ''} title="Seleziona per invio massivo e pianificazioni">
       <div class="u-main"><div class="u-name">${esc(u.displayName)}</div><div class="u-mail">${esc(u.id)}</div></div>
+      ${u.disabled ? '<span class="tag off">Disabilitato</span>' : ''}
       ${u.type === 'SharedMailbox' ? '<span class="tag">Condivisa</span>' : ''}
       <span class="dot ${st}" title="${esc(sigLabel(st))}"></span>
     </li>`;
@@ -296,11 +318,40 @@ function renderUserList() {
   updateCounts();
 }
 
+const enabledUsers = () => S.users.filter(u => !u.disabled);
+
 function updateCounts() {
   $('#userCount').textContent = `${S.visible.length} di ${S.users.length} · ${S.selected.size} selezionati`;
-  $('#cntSel').textContent = S.selected.size;
-  $('#cntFil').textContent = S.visible.length;
-  $('#cntAll').textContent = S.users.length;
+  $('#cntSel').textContent = S.users.filter(u => S.selected.has(u.id) && !u.disabled).length;
+  $('#cntFil').textContent = S.visible.filter(u => !u.disabled).length;
+  $('#cntAll').textContent = enabledUsers().length;
+}
+
+async function setUsersDisabled(ids, disabled) {
+  if (!ids.length) { toast('Nessuna casella selezionata', 'error'); return; }
+  const msg = disabled
+    ? `Disabilitare ${ids.length} caselle?\n\nVerranno escluse da panoramica, invii massivi e pianificazioni. Gli account Microsoft 365 non vengono modificati.`
+    : `Riabilitare ${ids.length} caselle nella gestione delle firme?`;
+  if (!confirm(msg)) return;
+  try {
+    await tapi('PUT', '/mailboxes/disabled', { ids, disabled });
+    ids.forEach(id => { const u = S.byId.get(id); if (u) u.disabled = disabled; });
+    renderUserList();
+    renderOverview();
+    if (S.currentUser && ids.includes(S.currentUser)) showUserDisabledState();
+    toast(`${ids.length} caselle ${disabled ? 'disabilitate' : 'riabilitate'}`, 'ok');
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+function showUserDisabledState() {
+  const u = S.byId.get(S.currentUser);
+  if (!u) return;
+  $('#udDisabledNote').classList.toggle('hidden', !u.disabled);
+  const b = $('#udToggleDisabled');
+  b.textContent = u.disabled ? 'Riabilita utente' : 'Disabilita utente';
+  b.className = 'btn ' + (u.disabled ? 'primary' : 'danger-outline');
 }
 
 function updateDot(id) {
@@ -329,6 +380,7 @@ async function selectUser(id) {
   $('#udMail').textContent = `${u.id} · ${u.type === 'SharedMailbox' ? 'Casella condivisa' : 'Utente'}${u.upn && u.upn.toLowerCase() !== u.id.toLowerCase() ? ' · UPN ' + u.upn : ''}`;
   $('#attrSearch').value = '';
   renderAttrTable();
+  showUserDisabledState();
   edUser.refresh();
   loadVersions(id);
   if (u.sig.state === 'yes' || u.sig.state === 'no') {
@@ -470,25 +522,44 @@ async function scanSignatures(list, progSel, btn) {
 function renderOverview() {
   const showEmpty = $('#ovShowEmpty').checked;
   const q = $('#ovSearch').value.trim().toLowerCase();
-  const scanned = S.users.filter(u => sigState(u) !== 'unknown').length;
-  const withSig = S.users.filter(u => sigState(u) === 'yes').length;
-  $('#ovInfo').textContent = `${scanned} di ${S.users.length} caselle verificate · ${withSig} con firma impostata`;
+  const active = enabledUsers();
+  const scanned = active.filter(u => sigState(u) !== 'unknown').length;
+  const withSig = active.filter(u => sigState(u) === 'yes').length;
+  const off = S.users.length - active.length;
+  $('#ovInfo').textContent = `${scanned} di ${active.length} caselle abilitate verificate · ${withSig} con firma impostata${off ? ` · ${off} disabilitate escluse` : ''}`;
   if (!$('#tab-overview').classList.contains('active')) return;
-  const items = S.users.filter(u => {
+  const items = active.filter(u => {
     const st = sigState(u);
     if (st === 'unknown' || st === 'error') return false;
     if (st === 'no' && !showEmpty) return false;
     return !q || `${u.displayName} ${u.id}`.toLowerCase().includes(q);
   });
-  const grid = $('#ovGrid');
-  grid.innerHTML = items.map(u => `<div class="sigcard" data-id="${esc(u.id)}">
-      <div class="sc-head"><div><b>${esc(u.displayName)}</b><span class="muted small">${esc(u.id)}</span></div>
-      <button class="btn small" data-edit>Modifica</button></div>
-      <iframe sandbox loading="lazy" title="Firma di ${esc(u.displayName)}"></iframe>
-    </div>`).join('') || `<div class="empty">${scanned ? 'Nessuna firma da mostrare.' : 'Nessuna casella verificata. Premi “Scansiona tutte le caselle”.'}</div>`;
-  $$('.sigcard', grid).forEach(card => {
-    const u = S.byId.get(card.dataset.id);
-    setPreview(card.querySelector('iframe'), u.sig.state === 'yes' ? u.sig.html : '<p style="color:#999;font-family:Arial">(nessuna firma impostata)</p>');
+  const list = $('#ovGrid');
+  list.innerHTML = items.map(u => {
+    const meta = [attrValue(u, 'Title'), attrValue(u, 'Department')].filter(Boolean).join(' · ');
+    return `<div class="sigrow" data-id="${esc(u.id)}">
+      <div class="sr-head">
+        <b>${esc(u.displayName)}</b>
+        <span class="muted small">${esc(u.id)}</span>
+        ${meta ? `<span class="muted small">${esc(meta)}</span>` : ''}
+        ${u.type === 'SharedMailbox' ? '<span class="tag">Condivisa</span>' : ''}
+        <span class="small muted">${u.sig.checkedAt ? 'letta ' + esc(fmtDate(u.sig.checkedAt)) : ''}</span>
+        <button class="btn small" data-edit>Modifica</button>
+      </div>
+      <iframe sandbox="allow-same-origin" loading="lazy" title="Firma di ${esc(u.displayName)}"></iframe>
+    </div>`;
+  }).join('') || `<div class="empty">${scanned ? 'Nessuna firma da mostrare.' : 'Nessuna casella verificata. Premi “Scansiona tutte le caselle”.'}</div>`;
+  $$('.sigrow', list).forEach(row => {
+    const u = S.byId.get(row.dataset.id);
+    const frame = row.querySelector('iframe');
+    // altezza adattata al contenuto della firma
+    frame.onload = () => {
+      try {
+        const h = frame.contentDocument.documentElement.scrollHeight;
+        frame.style.height = Math.min(Math.max(h, 60), 520) + 'px';
+      } catch { /* ignore */ }
+    };
+    setPreview(frame, u.sig.state === 'yes' ? u.sig.html : '<p style="color:#999;font-family:Arial">(nessuna firma impostata)</p>');
   });
 }
 
@@ -629,11 +700,12 @@ async function importTemplates(files) {
 /* =========================================================================
    Invio massivo
    ========================================================================= */
+/** Destinatari dell'invio massivo: sempre esclusi gli utenti disabilitati. */
 function bulkTargets() {
   const v = $('input[name=bulkTarget]:checked').value;
-  if (v === 'all') return S.users.slice();
-  if (v === 'filtered') return filteredUsers();
-  return S.users.filter(u => S.selected.has(u.id));
+  if (v === 'all') return enabledUsers();
+  if (v === 'filtered') return filteredUsers().filter(u => !u.disabled);
+  return S.users.filter(u => S.selected.has(u.id) && !u.disabled);
 }
 
 function bulkLog(html, cls = '') {
@@ -1010,6 +1082,17 @@ function renderTenantList() {
   }).join('') || '<li class="muted">Nessun tenant: creane uno.</li>';
 }
 
+function renderRolePs() {
+  const appId = $('#tnAppId').value.trim() || '<APPLICATION-ID>';
+  $('#tnRolePs').textContent = [
+    '# Richiede il modulo Microsoft.Graph (Install-Module Microsoft.Graph -Scope CurrentUser)',
+    'Connect-MgGraph -Scopes "RoleManagement.ReadWrite.Directory","Application.Read.All"',
+    `$sp   = Get-MgServicePrincipal -Filter "appId eq '${appId}'"`,
+    '$role = Get-MgRoleManagementDirectoryRoleDefinition -Filter "displayName eq \'Exchange Administrator\'"',
+    'New-MgRoleManagementDirectoryRoleAssignment -PrincipalId $sp.Id -RoleDefinitionId $role.Id -DirectoryScopeId "/"',
+  ].join('\n');
+}
+
 function openTenant(t) {
   editingTenantId = t ? t.id : null;
   renderTenantList();
@@ -1024,6 +1107,7 @@ function openTenant(t) {
   $('#tnTestCard').classList.toggle('hidden', !t);
   $('#tnDelete').classList.toggle('hidden', !t);
   $('#tnTestResult').textContent = '';
+  renderRolePs();
   $('#tnPfx').value = '';
   $('#tnPfxPwd').value = '';
   if (t) {
@@ -1229,7 +1313,17 @@ function showTab(name) {
 
 function bindEvents() {
   $$('.tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
-  $('#tenantSelect').addEventListener('change', e => { if (e.target.value) selectTenant(e.target.value); });
+  $('#tenantSelect').addEventListener('change', e => {
+    const v = e.target.value;
+    if (v === '__new__') {
+      e.target.value = S.tenantId ? String(S.tenantId) : '';
+      showTab('tenants');
+      openTenant(null);
+      $('#tnName').focus();
+      return;
+    }
+    if (v) selectTenant(v);
+  });
   $('#btnLogout').addEventListener('click', async () => { await fetch('/auth/logout', { method: 'POST' }); location.href = '/login'; });
   $('#goTenants').addEventListener('click', () => { showTab('tenants'); openTenant(null); });
   $('#updateBadge').addEventListener('click', openUpdateDialog);
@@ -1254,7 +1348,13 @@ function bindEvents() {
   // Lista utenti
   const rerender = debounce(renderUserList, 150);
   ['#userSearch', '#attrFilterValue'].forEach(s => $(s).addEventListener('input', rerender));
-  ['#sigFilter', '#typeFilter', '#attrFilterName'].forEach(s => $(s).addEventListener('change', renderUserList));
+  ['#sigFilter', '#typeFilter', '#statusFilter', '#attrFilterName'].forEach(s => $(s).addEventListener('change', renderUserList));
+  $('#btnDisableSel').addEventListener('click', () => setUsersDisabled([...S.selected].filter(id => S.byId.get(id) && !S.byId.get(id).disabled), true));
+  $('#btnEnableSel').addEventListener('click', () => setUsersDisabled([...S.selected].filter(id => S.byId.get(id) && S.byId.get(id).disabled), false));
+  $('#udToggleDisabled').addEventListener('click', () => {
+    const u = S.byId.get(S.currentUser);
+    if (u) setUsersDisabled([u.id], !u.disabled);
+  });
   $('#userList').addEventListener('click', e => {
     const li = e.target.closest('li[data-id]');
     if (!li) return;
@@ -1310,12 +1410,12 @@ function bindEvents() {
   });
 
   // Panoramica
-  $('#ovScan').addEventListener('click', e => scanSignatures(S.scanning ? [] : S.users, '#ovProgress', e.currentTarget));
+  $('#ovScan').addEventListener('click', e => scanSignatures(S.scanning ? [] : enabledUsers(), '#ovProgress', e.currentTarget));
   $('#ovShowEmpty').addEventListener('change', renderOverview);
   $('#ovSearch').addEventListener('input', debounce(renderOverview, 200));
   $('#ovGrid').addEventListener('click', e => {
     if (!e.target.matches('[data-edit]')) return;
-    const id = e.target.closest('.sigcard').dataset.id;
+    const id = e.target.closest('.sigrow').dataset.id;
     showTab('users');
     selectUser(id);
   });
@@ -1449,6 +1549,7 @@ function bindEvents() {
     if (li) openTenant(S.tenants.find(t => String(t.id) === li.dataset.id));
   });
   $('#tnSave').addEventListener('click', saveTenant);
+  $('#tnAppId').addEventListener('input', renderRolePs);
   $('#tnDelete').addEventListener('click', async () => {
     const t = S.tenants.find(x => x.id === editingTenantId);
     if (!t) return;

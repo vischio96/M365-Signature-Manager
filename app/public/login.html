@@ -8,20 +8,59 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="login-page">
-  <main class="login-box">
-    <div class="login-brand">✉</div>
-    <h1>M365 Signature Manager</h1>
-    <p class="muted">Gestione centralizzata delle firme di Outlook</p>
-    <div id="loginError" class="banner error hidden"></div>
-    <div id="oauthButtons" class="oauth"></div>
-    <div id="divider" class="divider hidden"><span>oppure</span></div>
-    <form id="localForm" class="form hidden" autocomplete="on">
-      <label>Utente<input id="lgUser" name="username" value="admin" autocomplete="username"></label>
-      <label>Password<input id="lgPwd" name="password" type="password" autocomplete="current-password" required></label>
-      <button class="btn primary" type="submit">Accedi</button>
-    </form>
-    <p id="demoHint" class="small muted hidden">Modalità dimostrativa attiva.</p>
-  </main>
+  <div class="login-shell">
+    <section class="login-hero" aria-hidden="true">
+      <div class="hero-brand">
+        <img src="favicon.svg" alt="" width="36" height="36">
+        <span>M365 Signature Manager</span>
+      </div>
+      <div class="hero-body">
+        <h1>Firme di Outlook coerenti per tutta l'organizzazione.</h1>
+        <p>Template con i dati reali degli utenti, aggiornamenti pianificati e storico completo delle modifiche, per uno o più tenant Microsoft 365.</p>
+        <ul class="hero-points">
+          <li>Gestione multi-tenant centralizzata</li>
+          <li>Editor visuale e HTML con anteprima in tempo reale</li>
+          <li>Pianificazioni e storico prima/dopo</li>
+        </ul>
+        <div class="hero-card">
+          <div class="hc-bar"><span></span><span></span><span></span></div>
+          <div class="hc-body">
+            <div class="hc-sig">
+              <div class="hc-left"><b>Megan Bowen</b><span>Marketing Manager</span><em>Marketing</em></div>
+              <div class="hc-right"><b>Contoso S.p.A.</b><span>T. +39 02 1234 5610</span><span class="hc-link">megan.bowen@contoso.example</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="hero-foot">Microsoft 365 · Exchange Online</div>
+    </section>
+
+    <section class="login-panel">
+      <div class="login-card">
+        <img class="login-logo" src="favicon.svg" alt="" width="44" height="44">
+        <h2>Accedi</h2>
+        <p class="muted">Usa il tuo account aziendale autorizzato.</p>
+
+        <div id="loginError" class="login-alert hidden" role="alert"></div>
+
+        <div id="oauthButtons" class="oauth"></div>
+
+        <button id="showLocal" class="link local-toggle hidden" type="button">Accedi con l'amministratore locale</button>
+
+        <form id="localForm" class="login-form hidden" autocomplete="on">
+          <label for="lgUser">Utente</label>
+          <input id="lgUser" name="username" value="admin" autocomplete="username">
+          <label for="lgPwd">Password</label>
+          <input id="lgPwd" name="password" type="password" autocomplete="current-password" required>
+          <button class="btn primary login-submit" type="submit">Accedi</button>
+        </form>
+
+        <p id="demoHint" class="login-demo hidden">Modalità dimostrativa: i dati del tenant sono fittizi.</p>
+        <p id="noMethods" class="login-alert hidden">Nessun metodo di accesso configurato.</p>
+      </div>
+      <div class="login-footer">Accesso riservato al personale autorizzato · Le attività sono registrate</div>
+    </section>
+  </div>
   <script src="login.js"></script>
 </body>
 </html>

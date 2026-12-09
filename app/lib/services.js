@@ -123,6 +123,7 @@ function mailboxView(r) {
     displayName: r.display_name || r.id,
     upn: r.upn || '',
     type: r.type || '',
+    disabled: !!r.disabled,
     attributes: JSON.parse(r.attributes || '{}'),
     sig: {
       state,
@@ -267,6 +268,23 @@ async function applySignature(tenant, id, sig, ctx) {
     details: { autoNew, autoReply, previousAutoNew: res.previousAutoNew, previousAutoReply: res.previousAutoReply },
   });
   return { ok: true, historyId, sig: mailboxView(getMailbox(tenant.id, row.id)).sig };
+}
+
+/** Esclude (o riammette) caselle dalla gestione delle firme: panoramica, invii massivi e pianificazioni. */
+function setMailboxesDisabled(tenantId, ids, disabled, actor) {
+  const list = (Array.isArray(ids) ? ids : []).map(String).filter(Boolean);
+  if (!list.length) throw new HttpError(400, 'Nessuna casella indicata');
+  let changed = 0;
+  tx(() => {
+    for (const id of list) {
+      const row = get('SELECT id, disabled FROM mailboxes WHERE tenant_id = ? AND id = ?', tenantId, id);
+      if (!row || !!row.disabled === !!disabled) continue;
+      run('UPDATE mailboxes SET disabled = ? WHERE tenant_id = ? AND id = ?', !!disabled, tenantId, row.id);
+      logHistory({ tenantId, actor, source: 'manual', action: disabled ? 'user.disabled' : 'user.enabled', mailbox: row.id });
+      changed++;
+    }
+  });
+  return { changed };
 }
 
 async function getOrgConfig(tenant) {
@@ -417,7 +435,7 @@ function deleteSchedule(tenantId, id, actor) {
 }
 
 function resolveTargets(tenantId, target) {
-  let list = listMailboxes(tenantId);
+  let list = listMailboxes(tenantId).filter(m => !m.disabled);
   if (target.type && target.type !== 'all') list = list.filter(m => m.type === target.type);
   if (target.mode === 'list') {
     const ids = new Set(target.ids.map(x => x.toLowerCase()));
@@ -520,7 +538,7 @@ function systemLog(limit = 100) {
 
 module.exports = {
   DEFAULT_TEMPLATE, getTenant, tenantView, listTenants, createTenant, updateTenant, deleteTenant, setCertificate,
-  listMailboxes, syncUsers, readSignature, applySignature, getOrgConfig, setOrgConfig,
+  listMailboxes, setMailboxesDisabled, syncUsers, readSignature, applySignature, getOrgConfig, setOrgConfig,
   listTemplates, getTemplate, saveTemplate, deleteTemplate, getPlaceholders, savePlaceholders,
   listSchedules, saveSchedule, deleteSchedule, runSchedule, listHistory, getHistoryEntry, systemLog,
 };

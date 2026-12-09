@@ -11,7 +11,7 @@
 <body>
   <header class="topbar">
     <div class="brand">✉ Signature Manager <span id="appVersion" class="ver"></span></div>
-    <select id="tenantSelect" class="tenant-select" title="Tenant attivo"></select>
+    <select id="tenantSelect" class="tenant-select" title="Tenant attivo · stato delle roaming signatures"></select>
     <nav class="tabs">
       <button data-tab="users" class="active">Utenti</button>
       <button data-tab="overview">Panoramica</button>
@@ -68,6 +68,11 @@
               <option value="UserMailbox">Utenti</option>
               <option value="SharedMailbox">Condivise</option>
             </select>
+            <select id="statusFilter" title="Utenti abilitati o esclusi dalla gestione delle firme">
+              <option value="enabled">Abilitati</option>
+              <option value="disabled">Disabilitati</option>
+              <option value="all">Tutti</option>
+            </select>
           </div>
           <div class="row">
             <select id="attrFilterName" title="Filtra per attributo"><option value="">Filtra per attributo…</option></select>
@@ -78,6 +83,11 @@
             <span class="spacer"></span>
             <button id="btnSelectVisible" class="link">Seleziona visibili</button>
             <button id="btnClearSel" class="link">Deseleziona</button>
+          </div>
+          <div class="row small">
+            <span class="muted">Selezionati:</span>
+            <button id="btnDisableSel" class="link danger" title="Esclude le caselle selezionate da panoramica, invii massivi e pianificazioni">Disabilita</button>
+            <button id="btnEnableSel" class="link" title="Riammette le caselle selezionate nella gestione delle firme">Abilita</button>
           </div>
           <div class="row">
             <button id="btnReloadUsers" class="btn" title="Rilegge utenti e attributi dal tenant (le modifiche agli attributi finiscono nello storico)">↻ Sincronizza utenti</button>
@@ -102,7 +112,12 @@
               <select id="udVersions"><option value="">Versioni precedenti…</option></select>
               <button id="udReload" class="btn" title="Rilegge la firma dalla casella">↻ Rileggi</button>
               <button id="udDownload" class="btn" title="Scarica la firma (placeholder risolti) come file .html">⬇ Scarica HTML</button>
+              <button id="udToggleDisabled" class="btn danger-outline" title="Esclude la casella da panoramica, invii massivi e pianificazioni">Disabilita utente</button>
             </div>
+          </div>
+          <div id="udDisabledNote" class="note hidden">
+            <b>Utente disabilitato:</b> la casella è esclusa da panoramica, invii massivi e pianificazioni.
+            Puoi comunque modificarne la firma manualmente. L'account Microsoft 365 non viene modificato.
           </div>
           <div class="split">
             <div class="pane">
@@ -145,6 +160,7 @@
           <div>
             <h2>Panoramica firme</h2>
             <div class="muted" id="ovInfo"></div>
+            <div class="muted small">Sono mostrate solo le caselle abilitate.</div>
           </div>
           <div class="toolbar">
             <input id="ovSearch" type="search" placeholder="Cerca…">
@@ -153,7 +169,7 @@
           </div>
         </div>
         <div id="ovProgress" class="progress hidden"><div class="bar"></div><span></span></div>
-        <div id="ovGrid" class="grid"></div>
+        <div id="ovGrid" class="siglist"></div>
       </div>
     </section>
 
@@ -365,13 +381,75 @@
           </div>
           <details class="card guide" open>
             <summary><h3>Come preparare il tenant (una volta per tenant)</h3></summary>
-            <ol>
-              <li>In <b>Microsoft Entra admin center › Registrazioni app</b> crea una nuova registrazione (tipo account: <i>solo questa organizzazione</i>). Copia <b>ID applicazione (client)</b> qui sopra.</li>
-              <li>In <b>Autorizzazioni API › Aggiungi autorizzazione › API usate dall'organizzazione</b> cerca <b>Office 365 Exchange Online</b> › <i>Autorizzazioni applicazione</i> › <code>Exchange.ManageAsApp</code>. Poi premi <b>Concedi consenso amministratore</b>.</li>
-              <li>Premi <b>Genera nuovo certificato</b> e scarica il <b>.cer</b>. Nella registrazione app apri <b>Certificati e segreti › Certificati › Carica certificato</b> e caricalo.</li>
-              <li>In <b>Ruoli e amministratori</b> assegna all'app (cercandola per nome) il ruolo <b>Exchange Administrator</b>.</li>
-              <li>Inserisci il <b>dominio del tenant</b> (es. <code>cliente.onmicrosoft.com</code>), salva e premi <b>Verifica connessione</b>. La propagazione dei permessi può richiedere alcuni minuti.</li>
-            </ol>
+            <p class="small muted">Serve un account <b>Amministratore globale</b> (oppure <i>Amministratore applicazioni cloud</i> per i passaggi 1–3 e <i>Amministratore ruoli con privilegi</i> per il passaggio 4) nel tenant da collegare. Console: <a href="https://entra.microsoft.com" target="_blank" rel="noopener">entra.microsoft.com</a>.</p>
+
+            <div class="step">
+              <div class="step-n">1</div>
+              <div>
+                <h4>Registra l'applicazione</h4>
+                <ol>
+                  <li><b>Identità › Applicazioni › Registrazioni app › + Nuova registrazione</b>.</li>
+                  <li>Nome: ad esempio <code>Signature Manager</code>. Tipi di account: <i>Solo account in questa directory organizzativa</i>. Lascia vuoto l'URI di reindirizzamento e premi <b>Registra</b>.</li>
+                  <li>Nella <b>Panoramica</b> copia l'<b>ID applicazione (client)</b> nel campo <i>Application ID</i> qui sopra.</li>
+                  <li>Il <b>dominio del tenant</b> è il dominio <code>…onmicrosoft.com</code>, visibile in <b>Identità › Panoramica</b> (voce <i>Dominio primario</i> o elenco <i>Nomi di dominio personalizzati</i>).</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-n">2</div>
+              <div>
+                <h4>Concedi il permesso Exchange</h4>
+                <ol>
+                  <li>Nella registrazione app apri <b>Autorizzazioni API › + Aggiungi un'autorizzazione</b>.</li>
+                  <li>Scheda <b>API usate dalla mia organizzazione</b>: cerca <b>Office 365 Exchange Online</b> (non <i>Microsoft Graph</i>) e aprila.</li>
+                  <li>Scegli <b>Autorizzazioni applicazione</b>, espandi <i>Exchange</i>, seleziona <code>Exchange.ManageAsApp</code> e premi <b>Aggiungi autorizzazioni</b>.</li>
+                  <li>Premi <b>Concedi consenso amministratore per &lt;tenant&gt;</b> e conferma. Lo stato deve diventare verde: <i>Concesso</i>.</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-n">3</div>
+              <div>
+                <h4>Carica il certificato</h4>
+                <ol>
+                  <li>Qui sopra premi <b>Genera nuovo certificato</b> e poi <b>⬇ Scarica certificato pubblico (.cer)</b>.</li>
+                  <li>Nella registrazione app apri <b>Certificati e segreti › scheda Certificati › Carica certificato</b>, seleziona il file <code>.cer</code> e premi <b>Aggiungi</b>.</li>
+                  <li>Controlla che l'<b>identificazione personale</b> (thumbprint) mostrata da Entra coincida con quella indicata qui sopra.</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-n">4</div>
+              <div>
+                <h4>Assegna il ruolo Amministratore di Exchange all'app</h4>
+                <ol>
+                  <li><b>Identità › Ruoli e amministratori › Ruoli e amministratori</b>. Il ruolo si assegna da qui, non dalla registrazione app.</li>
+                  <li>Cerca <b>Exchange</b> e apri <b>Amministratore di Exchange</b> (<i>Exchange Administrator</i>).</li>
+                  <li>Premi <b>+ Aggiungi assegnazioni</b>, poi <b>Nessun membro selezionato</b>. Cerca l'app con lo stesso nome della registrazione, selezionala e premi <b>Seleziona</b>.</li>
+                  <li><b>Senza PIM</b>: premi <b>Aggiungi</b>. <b>Con PIM</b> (Entra ID P2): premi <b>Avanti</b>, scegli <b>Attiva</b> e <b>Assegnata in modo permanente</b> (non <i>Idonea</i>), inserisci una motivazione e premi <b>Assegna</b>.</li>
+                  <li>Verifica in <b>Identità › Applicazioni › Applicazioni aziendali</b> › la tua app › <b>Ruoli e amministratori</b>: il ruolo deve risultare attivo.</li>
+                </ol>
+                <p class="small muted">Se l'app non compare nella ricerca, apri la registrazione app › <b>Panoramica</b> e clicca il link <i>Applicazione gestita nella directory locale</i>. Così l'applicazione aziendale viene creata e diventa assegnabile.</p>
+                <details class="small">
+                  <summary>In alternativa: assegna il ruolo da PowerShell (modulo Microsoft.Graph)</summary>
+                  <pre id="tnRolePs"></pre>
+                </details>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-n">5</div>
+              <div>
+                <h4>Collega il tenant</h4>
+                <ol>
+                  <li>Inserisci il dominio del tenant (es. <code>cliente.onmicrosoft.com</code>) e l'Application ID, poi premi <b>Salva</b>.</li>
+                  <li>Premi <b>Verifica connessione</b>. Ruolo e permessi possono impiegare <b>da qualche minuto fino a circa 30 minuti</b> per diventare effettivi: se ricevi un errore di autorizzazione subito dopo l'assegnazione, aspetta e riprova.</li>
+                </ol>
+              </div>
+            </div>
           </details>
           <div class="row end"><button id="tnDelete" class="btn danger-outline">Elimina tenant</button></div>
         </div>

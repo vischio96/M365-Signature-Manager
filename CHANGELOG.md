@@ -2,6 +2,17 @@
 
 Tutte le modifiche rilevanti del progetto. Il formato segue [Keep a Changelog](https://keepachangelog.com/it-IT/1.1.0/) e il [versionamento semantico](https://semver.org/lang/it/).
 
+## [1.2.0] - 2026-12-09
+
+### Aggiunto
+- **Utenti disabilitati**: puoi escludere singole caselle, o quelle selezionate, dalla gestione delle firme, cioè da panoramica, invii massivi e pianificazioni. Nuovo filtro *Abilitati / Disabilitati / Tutti*, avviso nel dettaglio utente e registrazione nello storico. L'account Microsoft 365 non viene modificato.
+- Nel **menu dei tenant**: voce *＋ Aggiungi tenant…* e stato delle roaming signatures accanto al nome (*✓ posticipate*, *⚠ attive*, *○ da configurare*).
+- **Guida dettagliata** per la configurazione del tenant, nella scheda Tenant e nel README: registrazione app, permesso `Exchange.ManageAsApp`, certificato, assegnazione del ruolo *Amministratore di Exchange* (con e senza PIM) e alternativa PowerShell con l'Application ID già compilato.
+
+### Modificato
+- **Pagina di accesso** ridisegnata: pannello di presentazione e scheda di accesso. Con OAuth configurato, l'accesso amministratore locale diventa un'opzione secondaria.
+- **Panoramica** in formato esteso: firme una sotto l'altra, a tutta larghezza, con altezza adattata al contenuto e solo per gli utenti abilitati.
+
 ## [1.1.0] - 2026-12-09
 
 ### Aggiunto

@@ -95,6 +95,8 @@ api.get('/api/t/:tid/users', async ctx => {
   return { syncedAt: services.getTenant(ctx.tenant.id).users_synced_at, users: services.listMailboxes(ctx.tenant.id) };
 }, T);
 
+api.put('/api/t/:tid/mailboxes/disabled', ctx => services.setMailboxesDisabled(ctx.tenant.id, ctx.body.ids, !!ctx.body.disabled, ctx.user.email), T);
+
 api.get('/api/t/:tid/signature', async ctx => services.readSignature(ctx.tenant, String(ctx.query.get('id') || ''), { actor: ctx.user.email }), T);
 api.post('/api/t/:tid/signature', async ctx => {
   const b = ctx.body;
@@ -213,6 +215,8 @@ async function seedDemo() {
       { actor: 'demo', source: 'bulk', templateId: tpl.id });
   }
   for (const u of users) await services.readSignature(tenant, u.id, { actor: 'demo' });
+  const leaver = users.find(u => u.id.startsWith('pradeep.'));
+  if (leaver) services.setMailboxesDisabled(t.id, [leaver.id], true, 'demo');
   demo.mutate(t.id, users[1].id, { Title: 'Senior Marketing Specialist', MobilePhone: '+39 333 100 0002' });
   await services.syncUsers(services.getTenant(t.id), { actor: 'demo', source: 'sync' });
   services.saveSchedule(t.id, null, {

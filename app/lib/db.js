@@ -117,6 +117,10 @@ const MIGRATIONS = [
   CREATE INDEX ix_history_mailbox ON history (tenant_id, mailbox, id DESC);
   CREATE INDEX ix_schedules_next ON schedules (enabled, next_run);
   `,
+  // v2: caselle escluse dalla gestione delle firme
+  `
+  ALTER TABLE mailboxes ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 // node:sqlite non accetta undefined né boolean
