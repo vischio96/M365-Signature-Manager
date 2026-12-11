@@ -1,10 +1,17 @@
-# M365 Signature Manager
+# Email Signature Manager
 
-Applicazione web self-hosted (Docker) per gestire in modo centralizzato le firme di Outlook degli utenti di **uno o più tenant Microsoft 365**.
+Applicazione web self-hosted (Docker) per gestire in modo centralizzato le firme email degli utenti di **uno o più tenant**, su tre piattaforme:
 
-- **Multi-tenant**: ogni tenant ha la propria connessione, i propri utenti, template, placeholder, pianificazioni e storico.
+| | Piattaforma | Utenti | Firme |
+|---|---|---|---|
+| <img src="app/public/provider-m365.svg" width="22" alt=""> | **Microsoft 365** | letti dal tenant (Exchange Online) | impostate su Outlook sul web e nuovo Outlook |
+| <img src="app/public/provider-google.svg" width="22" alt=""> | **Google Workspace** | letti dalla Directory di Google | impostate su Gmail (indirizzo principale) |
+| <img src="app/public/provider-local.svg" width="22" alt=""> | **Locale** | creati a mano o importati da CSV | composte nell'app e scaricate in HTML |
+
+- **Multi-tenant e multi-piattaforma**: ogni tenant ha la propria piattaforma, connessione, utenti, template, placeholder, pianificazioni e storico. Il logo della piattaforma compare accanto al tenant.
 - **Firme per utente**: anteprima renderizzata, editor HTML ed **editor visuale completo** affiancati (caratteri, dimensioni, colori, allineamenti, rientri, elenchi, tabelle, link, immagini). Puoi anche incollare una firma copiata da una mail.
-- **Attributi utente**: tutti gli attributi compilati (`Get-User` + `Get-EXOMailbox`, inclusi CustomAttribute1-15).
+- **Attributi utente**: tutti gli attributi compilati (Microsoft 365: `Get-User` + `Get-EXOMailbox`, inclusi CustomAttribute1-15; Google Workspace: profilo della Directory e schemi personalizzati; locale: attributi liberi).
+- **Contenuti remoti**: per ogni template e firma, l'elenco di immagini, link e risorse esterne con l'URL di destinazione, l'anteprima, i domini contattati e gli avvisi (http, immagini non raggiungibili, testo alternativo mancante).
 - **Placeholder** collegati agli attributi, con valori di riserva e blocchi condizionali.
 - **Template** applicabili in blocco a tutti gli utenti, a quelli selezionati o a quelli filtrati per attributo.
 - **Pianificazioni** che riapplicano i template automaticamente, ad esempio quando cambiano gli attributi degli utenti.
@@ -15,7 +22,8 @@ Applicazione web self-hosted (Docker) per gestire in modo centralizzato le firme
 | | |
 |---|---|
 | ![Utenti](docs/screenshots/02-utenti.png) | ![Editor visuale](docs/screenshots/03-editor-visuale.png) |
-| ![Template](docs/screenshots/06-template.png) | ![Storico](docs/screenshots/11-storico-dettaglio.png) |
+| ![Template](docs/screenshots/06-template.png) | ![Contenuti remoti](docs/screenshots/17-contenuti-remoti.png) |
+| ![Nuovo tenant](docs/screenshots/13-tenant.png) | ![Storico](docs/screenshots/11-storico-dettaglio.png) |
 
 Altre schermate sono nella sezione [Interfaccia](#interfaccia).
 
@@ -25,16 +33,21 @@ Altre schermate sono nella sezione [Interfaccia](#interfaccia).
 
 1. [Come funziona](#come-funziona)
 2. [Installazione con Docker](#installazione-con-docker)
-3. [Collegare un tenant Microsoft 365](#collegare-un-tenant-microsoft-365)
-4. [Accesso con OAuth (Microsoft 365 e Google Workspace)](#accesso-con-oauth)
-5. [Roaming signatures: cosa sapere](#roaming-signatures-cosa-sapere)
-6. [Placeholder](#placeholder)
-7. [Pianificazioni](#pianificazioni)
-8. [Storico](#storico)
-9. [Aggiornamenti](#aggiornamenti)
-10. [Interfaccia](#interfaccia)
-11. [Backup e sicurezza](#backup-e-sicurezza)
-12. [Sviluppo](#sviluppo)
+3. [Creare un tenant: scegliere la piattaforma](#creare-un-tenant-scegliere-la-piattaforma)
+4. [Collegare un tenant Microsoft 365](#collegare-un-tenant-microsoft-365)
+5. [Collegare Google Workspace](#collegare-google-workspace)
+6. [Tenant locale](#tenant-locale)
+7. [Accesso con OAuth (Microsoft 365 e Google Workspace)](#accesso-con-oauth)
+8. [Roaming signatures: cosa sapere](#roaming-signatures-cosa-sapere)
+9. [Placeholder](#placeholder)
+10. [Contenuti remoti](#contenuti-remoti)
+11. [Pianificazioni](#pianificazioni)
+12. [Storico](#storico)
+13. [Aggiornamenti](#aggiornamenti)
+14. [Interfaccia](#interfaccia)
+15. [Backup e sicurezza](#backup-e-sicurezza)
+16. [Sviluppo](#sviluppo)
+17. [Da M365 Signature Manager a Email Signature Manager](#da-m365-signature-manager-a-email-signature-manager)
 
 ---
 
@@ -43,25 +56,33 @@ Altre schermate sono nella sezione [Interfaccia](#interfaccia).
 ```
 Browser ──HTTPS──▶ Node.js (web, API, OAuth, scheduler, SQLite)
                         │
-                        ├── worker PowerShell 7 per tenant
+                        ├── Microsoft 365: worker PowerShell 7 per tenant
                         │     └─ ExchangeOnlineManagement (app-only con certificato)
                         │          ├─ Get-User / Get-EXOMailbox            → utenti e attributi
                         │          ├─ Get/Set-MailboxMessageConfiguration  → firme
                         │          └─ Get/Set-OrganizationConfig           → roaming signatures
+                        │
+                        ├── Google Workspace: API REST (account di servizio + delega a livello di dominio)
+                        │     ├─ Admin SDK Directory API  users.list       → utenti e attributi
+                        │     └─ Gmail API  users.settings.sendAs          → firme
+                        │
+                        ├── Locale: utenti e firme solo nel database (download in HTML)
+                        │
                         └── /data (volume): database, chiave, aggiornamenti
 ```
 
-- Microsoft non offre API Graph per le firme. L'unico metodo supportato è **`Set-MailboxMessageConfiguration`**, che imposta la firma di **Outlook sul web** e del **nuovo Outlook per Windows**.
-- Ogni tenant si collega con una **registrazione app Entra ID e un certificato**, senza password né login interattivi. È il metodo previsto da Microsoft per i processi automatici e permette le pianificazioni.
-- Segreti e certificati sono **cifrati** nel database (AES-256-GCM).
+- **Microsoft 365**: Microsoft non offre API Graph per le firme. L'unico metodo supportato è **`Set-MailboxMessageConfiguration`**, che imposta la firma di **Outlook sul web** e del **nuovo Outlook per Windows**. Ogni tenant si collega con una **registrazione app Entra ID e un certificato**, senza password né login interattivi.
+- **Google Workspace**: un **account di servizio** con **delega a livello di dominio** legge gli utenti (impersonando un amministratore) e imposta la firma Gmail di ciascun utente (impersonando l'utente). Il token è firmato dall'app con la chiave JSON, senza librerie esterne.
+- **Locale**: nessuna connessione. Gli utenti si creano a mano o da CSV, la firma si compone con template e placeholder e si scarica in HTML.
+- Segreti, certificati e chiavi degli account di servizio sono **cifrati** nel database (AES-256-GCM).
 
 ## Installazione con Docker
 
 Requisiti: Docker con Docker Compose, architettura **amd64**.
 
 ```bash
-git clone https://github.com/vischio96/M365-Signature-Manager.git
-cd M365-Signature-Manager
+git clone https://github.com/vischio96/Email-Signature-Manager.git
+cd Email-Signature-Manager
 cp .env.example .env        # imposta almeno BASE_URL e ADMIN_PASSWORD
 docker compose up -d        # usa l'immagine pubblicata su GHCR (oppure: docker compose up -d --build)
 ```
@@ -70,7 +91,9 @@ Apri `BASE_URL` (predefinito `http://localhost:8080`; la porta si cambia con `PO
 
 In produzione pubblica l'app dietro un reverse proxy con HTTPS (Traefik, Caddy, Nginx…). Imposta `BASE_URL=https://…` e `TRUST_PROXY=true`.
 
-Per provare l'applicazione senza collegare un tenant avvia con `DEMO=true`: viene creato un tenant dimostrativo con dati fittizi.
+Per provare l'applicazione senza collegare un tenant avvia con `DEMO=true`: vengono creati tre tenant dimostrativi (Microsoft 365, Google Workspace e locale) con dati fittizi.
+
+Per i tenant Google Workspace e locali PowerShell non serve: l'immagine lo include per i tenant Microsoft 365.
 
 ### Variabili d'ambiente principali
 
@@ -87,13 +110,35 @@ Per provare l'applicazione senza collegare un tenant avvia con `DEMO=true`: vien
 | `ALLOWED_EMAILS`, `ALLOWED_DOMAINS` | Elenchi di accesso (separati da virgola) |
 | `UPDATE_CHECK`, `UPDATE_REPO`, `GITHUB_TOKEN` | Controllo aggiornamenti |
 | `TZ` | Fuso orario delle pianificazioni (predefinito `Europe/Rome`) |
-| `DEMO` | `true` per il tenant dimostrativo |
+| `DEMO` | `true` per i tenant dimostrativi |
 
 L'elenco completo è in [`.env.example`](.env.example).
 
+## Creare un tenant: scegliere la piattaforma
+
+Nella scheda **Tenant** premi **+ Nuovo tenant**, oppure usa **＋ Aggiungi tenant…** dal menu dei tenant in alto. Scegli la piattaforma:
+
+- **Microsoft 365**: dominio del tenant, Application ID e certificato, come descritto più sotto.
+- **Google Workspace**: dominio, email dell'amministratore e chiave JSON dell'account di servizio.
+- **Locale**: basta un nome. Gli utenti li crei tu.
+
+La piattaforma si sceglie alla creazione e non si può cambiare in seguito. Il suo logo compare nella lista dei tenant, nella scheda del tenant e accanto al menu dei tenant in alto. Il menu indica anche lo stato: per Microsoft 365 *✓ roaming posticipate*, *⚠ roaming attive*, oppure *○ da configurare*.
+
+Le funzioni dell'interfaccia si adattano alla piattaforma del tenant attivo:
+
+| Funzione | Microsoft 365 | Google Workspace | Locale |
+|---|---|---|---|
+| Sincronizzazione utenti e attributi | ✓ | ✓ | — (manuale o CSV) |
+| Lettura e scansione delle firme esistenti | ✓ | ✓ | — (firme salvate nell'app) |
+| Scrittura della firma | Outlook sul web, nuovo Outlook | Gmail (indirizzo principale) | Download in HTML |
+| Caselle condivise | ✓ | — | ✓ |
+| *Aggiungi ai nuovi messaggi / risposte*, versione testo | ✓ | — (Gmail usa la firma come predefinita) | — |
+| Roaming signatures | ✓ | — | — |
+| Template, placeholder, invio massivo, pianificazioni, storico, contenuti remoti | ✓ | ✓ | ✓ |
+
 ## Collegare un tenant Microsoft 365
 
-Nella scheda **Tenant** premi **+ Nuovo tenant**, inserisci un nome e salva. Puoi farlo anche dal menu dei tenant in alto, con **＋ Aggiungi tenant…**. La stessa guida è disponibile nella scheda Tenant.
+Crea il tenant scegliendo **Microsoft 365**, inserisci un nome e salva. La stessa guida è disponibile nella scheda Tenant.
 
 Serve un account **Amministratore globale** nel tenant da collegare, oppure *Amministratore applicazioni cloud* per i passaggi 1–3 e *Amministratore ruoli con privilegi* per il passaggio 4. Console: [entra.microsoft.com](https://entra.microsoft.com).
 
@@ -139,9 +184,52 @@ Il certificato generato dura 2 anni. La scadenza è visibile nella scheda Tenant
 
 Il menu dei tenant in alto mostra accanto a ogni nome lo stato delle roaming signatures: *✓ posticipate*, *⚠ attive* oppure *○ da configurare*.
 
+## Collegare Google Workspace
+
+Le firme sono quelle di **Gmail sul web** per l'indirizzo principale di ogni utente, impostate con la Gmail API (`users.settings.sendAs`). Gli utenti e i loro attributi arrivano dalla **Admin SDK Directory API**. Serve un **super amministratore** di Google Workspace e un progetto in [Google Cloud Console](https://console.cloud.google.com). La stessa guida è disponibile nella scheda Tenant.
+
+**1. Crea il progetto e abilita le API**
+1. In Google Cloud Console crea un progetto (es. `signature-manager`) o scegline uno esistente.
+2. **API e servizi › Libreria**: abilita **Admin SDK API** e **Gmail API**.
+
+**2. Crea l'account di servizio e la chiave JSON**
+1. **IAM e amministrazione › Account di servizio › + Crea account di servizio**, ad esempio `signature-manager`. Non servono ruoli sul progetto.
+2. Apri l'account di servizio › **Chiavi › Aggiungi chiave › Crea nuova chiave › JSON**: il file viene scaricato.
+3. Nell'app crea il tenant scegliendo **Google Workspace**, salva e carica il file JSON in *Account di servizio Google* con **Carica chiave**. L'app mostra il **Client ID** dell'account di servizio.
+
+Se la creazione della chiave è bloccata, l'organizzazione applica il criterio `iam.disableServiceAccountKeyCreation`: un amministratore dell'organizzazione Cloud deve disattivarlo per il progetto (**IAM e amministrazione › Criteri dell'organizzazione**).
+
+**3. Autorizza la delega a livello di dominio**
+1. In [admin.google.com](https://admin.google.com), come super amministratore: **Sicurezza › Accesso e controllo dei dati › Controlli API › Gestisci delega a livello di dominio › Aggiungi nuovo**.
+2. **ID client**: il Client ID mostrato dall'app.
+3. **Ambiti OAuth** (separati da virgola; l'app li mostra già pronti da copiare):
+   ```
+   https://www.googleapis.com/auth/admin.directory.user.readonly,https://www.googleapis.com/auth/gmail.settings.basic
+   ```
+4. Premi **Autorizza**.
+
+**4. Collega il dominio**
+1. Inserisci il **dominio principale** e l'**email di un amministratore** che può leggere gli utenti della directory (super amministratore o ruolo con il privilegio *Utenti › Lettura*). Premi **Salva**.
+2. Premi **Verifica connessione**: l'app legge un utente dalla directory e le impostazioni Gmail dell'amministratore. La delega può impiegare **da qualche minuto fino a 24 ore**: se ricevi `unauthorized_client`, aspetta e riprova.
+
+Cosa sapere:
+- Gli attributi seguono i nomi usati per Microsoft 365, così placeholder e template funzionano su entrambe le piattaforme: `DisplayName`, `FirstName`, `LastName`, `Title`, `Department`, `Company`, `Office`, `Phone`, `MobilePhone`, `StreetAddress`, `City`, `PostalCode`, `StateOrProvince`, `CountryOrRegion`, `WebPage`, `PrimarySmtpAddress`, più `EmployeeId`, `Manager`, `CostCenter`, `OrgUnitPath`, `Building` e i campi degli **schemi personalizzati** come `NomeSchema.NomeCampo`.
+- Gli utenti **sospesi** o **archiviati** non vengono importati. Gli utenti senza Gmail attivo risultano in errore di lettura.
+- Gmail non ha le opzioni *aggiungi ai nuovi messaggi / risposte*: la firma impostata diventa quella predefinita. Non c'è la versione solo testo.
+- L'app di Gmail per dispositivi mobili ha una firma propria, che questo metodo non modifica.
+
+## Tenant locale
+
+Il tenant **locale** non si collega a nessun servizio. Serve quando gli utenti non sono su Microsoft 365 o Google Workspace, oppure quando la firma va installata a mano (Outlook classico, Thunderbird, Apple Mail, client mobili…).
+
+- Nella scheda **Utenti** premi **+ Nuovo utente**: indirizzo email, nome visualizzato, tipo (utente o casella condivisa) e gli **attributi** che vuoi, ad esempio `Title`, `Phone`, `Department`. I nomi degli attributi sono liberi e si usano nei template come `{{NomeAttributo}}`.
+- Con **Importa CSV…** crei o aggiorni più utenti insieme. La prima riga contiene i nomi degli attributi, la colonna `Email` è obbligatoria, `DisplayName` e `Tipo` sono facoltative. Il separatore (`;`, `,` o tabulazione) viene riconosciuto da solo. **Scarica un CSV di esempio** fornisce un modello.
+- Componi la firma con i **template** e i **placeholder**, come per le altre piattaforme. **Salva firma** e l'invio massivo la salvano nell'app (con lo storico), **⬇ Scarica HTML** la scarica con i placeholder risolti, pronta da installare nel client di posta.
+- Le modifiche agli attributi, gli utenti creati ed eliminati e le firme salvate finiscono nello **storico**.
+
 ### Utenti disabilitati
 
-Dalla scheda **Utenti** puoi **disabilitare** singole caselle oppure quelle selezionate, ad esempio ex dipendenti o account di servizio. Le caselle disabilitate sono escluse da panoramica, invii massivi e pianificazioni, e restano consultabili con il filtro *Disabilitati*. L'account Microsoft 365 non viene modificato. Abilitazioni e disabilitazioni sono registrate nello storico.
+Dalla scheda **Utenti** puoi **disabilitare** singole caselle oppure quelle selezionate, ad esempio ex dipendenti o account di servizio. Le caselle disabilitate sono escluse da panoramica, invii massivi e pianificazioni, e restano consultabili con il filtro *Disabilitati*. L'account sulla piattaforma non viene modificato. Abilitazioni e disabilitazioni sono registrate nello storico.
 
 ## Accesso con OAuth
 
@@ -161,6 +249,8 @@ Le impostazioni sono nella scheda **Impostazioni**, oppure nelle variabili d'amb
 Gli utenti che hanno effettuato l'accesso compaiono in *Impostazioni › Utenti dell'applicazione*, dove puoi disabilitarli. L'utente locale `admin` resta disponibile come accesso di emergenza, finché non lo disattivi.
 
 ## Roaming signatures: cosa sapere
+
+Questa sezione riguarda solo i tenant **Microsoft 365**.
 
 Con le **roaming signatures** (impostazione predefinita di Microsoft 365) le firme create dagli utenti sono salvate nella casella in un formato **non accessibile tramite API pubbliche**. Per questo:
 
@@ -183,6 +273,17 @@ Per gestire le firme dall'app devi **posticipare** le roaming signatures del ten
 I **placeholder personalizzati** (scheda *Placeholder*, uno per tenant) associano un nome a un attributo, ad esempio `Cellulare → MobilePhone`, oppure a una combinazione di attributi, ad esempio `{{StreetAddress}}, {{PostalCode}} {{City}}`.
 
 Clicca un placeholder (chip o tabella attributi) per inserirlo **nel punto del cursore**, sia nell'editor HTML sia in quello visuale.
+
+## Contenuti remoti
+
+Nella scheda **Template**, sotto l'editor, la sezione **Contenuti remoti** elenca tutto ciò che la firma carica o apre dall'esterno. La stessa sezione, richiudibile, è disponibile nel dettaglio di ogni utente.
+
+- **Immagini**: anteprima, URL di origine, testo alternativo, dimensioni dichiarate e reali, tipo (https, http, incorporata in base64, `cid:`…). Le immagini che il browser non riesce a scaricare sono segnalate come *non raggiungibili*.
+- **Link**: testo del link (o *[immagine]* per i loghi cliccabili) e **dove punta**, con il tipo: sito, `mailto:`, `tel:`.
+- **Altre risorse**: sfondi (`background`, `url()` negli stili), fogli di stile, immagini VML di Outlook.
+- **Domini esterni**: l'elenco dei domini contattati all'apertura della mail o al clic.
+
+Gli URL che contengono placeholder (es. `mailto:{{Email}}`) vengono mostrati così come sono nel template e, sotto, risolti per l'utente scelto per l'anteprima. Gli avvisi segnalano i problemi più comuni: link e immagini in `http`, percorsi relativi, immagini incorporate pesanti, URL che richiedono autenticazione (SharePoint, OneDrive, Outlook), testo alternativo mancante.
 
 ## Pianificazioni
 
@@ -233,19 +334,24 @@ Le versioni seguono il [versionamento semantico](https://semver.org/lang/it/) e 
 | ![](docs/screenshots/13-tenant.png) | ![](docs/screenshots/16-tenant-guida-ruolo.png) |
 | **Utente disabilitato** | **Impostazioni** |
 | ![](docs/screenshots/15-utente-disabilitato.png) | ![](docs/screenshots/14-impostazioni.png) |
+| **Contenuti remoti del template** | **Guida Google Workspace** |
+| ![](docs/screenshots/17-contenuti-remoti.png) | ![](docs/screenshots/18-tenant-google.png) |
+| **Tenant locale** | **Utente locale e attributi** |
+| ![](docs/screenshots/19-tenant-locale.png) | ![](docs/screenshots/20-utente-locale.png) |
 
-Gli screenshot sono generati automaticamente dalla CI con il tenant dimostrativo (`DEMO=true`), che usa i dati fittizi dell'organizzazione di esempio *Contoso*.
+Gli screenshot sono generati automaticamente dalla CI con i tenant dimostrativi (`DEMO=true`), che usano i dati fittizi dell'organizzazione di esempio *Contoso*.
 
 ## Backup e sicurezza
 
 - **Backup**: salva il volume `/data` (database `signature-manager.db`, eventuale `.app_secret`, aggiornamenti installati). Senza la stessa `APP_SECRET` i segreti salvati non sono leggibili.
 - Le API richiedono una sessione valida. Le richieste di modifica richiedono un header anti-CSRF e i cookie sono `HttpOnly` e `SameSite=Lax`.
 - Le anteprime delle firme sono isolate in iframe sandbox senza script. L'HTML incollato viene ripulito da script e attributi pericolosi.
-- I certificati dei tenant non lasciano mai il server, tranne la parte pubblica (`.cer`).
+- I certificati dei tenant non lasciano mai il server, tranne la parte pubblica (`.cer`). Lo stesso vale per le chiavi degli account di servizio Google: l'interfaccia mostra solo email e Client ID.
+- La delega Google è limitata a due ambiti: lettura degli utenti della directory e impostazioni di base di Gmail (`gmail.settings.basic`), senza accesso ai messaggi.
 
 ## Sviluppo
 
-Requisiti: Node.js ≥ 22.13 (consigliato 24) e, per i tenant reali, PowerShell 7 con `ExchangeOnlineManagement`.
+Requisiti: Node.js ≥ 22.13 (consigliato 24) e, per i tenant Microsoft 365 reali, PowerShell 7 con `ExchangeOnlineManagement`.
 
 ```bash
 cd app
@@ -256,3 +362,12 @@ node --test "../tests/unit/*.test.js"
 Il backend non ha dipendenze npm: usa solo moduli integrati di Node, incluso `node:sqlite`.
 
 La CI (GitHub Actions) esegue i test unitari, costruisce l'immagine, avvia un container in modalità demo, verifica il worker PowerShell e le API e rigenera gli screenshot. Il workflow *Release image* pubblica l'immagine su GHCR a ogni tag `vX.Y.Z`.
+
+## Da M365 Signature Manager a Email Signature Manager
+
+Dalla versione 2.0.0 il progetto si chiama **Email Signature Manager** e il repository è `vischio96/Email-Signature-Manager`.
+
+- I **dati non cambiano**: il database viene aggiornato da solo all'avvio e i tenant esistenti diventano tenant *Microsoft 365*.
+- L'immagine Docker ora è `ghcr.io/vischio96/email-signature-manager`. Ogni release viene pubblicata anche con il nome precedente `ghcr.io/vischio96/m365-signature-manager`, quindi le installazioni esistenti continuano ad aggiornarsi con `docker compose pull`. Per passare al nuovo nome aggiorna `image:` nel tuo `docker-compose.yml`.
+- Se nel file `.env` hai impostato `UPDATE_REPO=vischio96/M365-Signature-Manager`, cambialo in `vischio96/Email-Signature-Manager`. GitHub reindirizza comunque il vecchio indirizzo.
+- Se cambi `container_name` o la cartella del progetto Compose, assicurati di riusare lo **stesso volume** dei dati (`signature-data`).

@@ -1,7 +1,8 @@
 'use strict';
 const { run, get, all, tx, now, logHistory } = require('./db');
 const { HttpError } = require('./http');
-const { driverFor, resetWorker } = require('./exo');
+const { PROVIDERS, providerOf, capsOf, driverFor, resetConnection } = require('./drivers');
+const google = require('./google');
 const Engine = require('../public/engine');
 const cron = require('./cron');
 const secrets = require('./secrets');
@@ -40,13 +41,32 @@ function getTenant(id) {
   return t;
 }
 
+/** true se il tenant ha tutto il necessario per collegarsi alla piattaforma. */
+function isConfigured(t) {
+  if (t.demo) return true;
+  const p = providerOf(t);
+  if (p === 'local') return true;
+  if (p === 'google') return !!(t.gw_sa_enc && t.gw_admin_email);
+  return !!(t.cert_pfx_enc && t.app_id && t.organization);
+}
+
 function tenantView(t) {
   const c = get('SELECT COUNT(*) AS n FROM mailboxes WHERE tenant_id = ? AND removed = 0', t.id);
+  const provider = providerOf(t);
   return {
     id: t.id,
     name: t.name,
+    provider,
+    providerLabel: PROVIDERS[provider].label,
+    caps: PROVIDERS[provider],
+    configured: isConfigured(t),
     organization: t.organization || '',
     appId: t.app_id || '',
+    gwAdminEmail: t.gw_admin_email || '',
+    hasServiceAccount: !!t.gw_sa_enc,
+    gwServiceAccount: t.gw_sa_email || '',
+    gwClientId: t.gw_client_id || '',
+    gwScopes: provider === 'google' ? google.SCOPES : undefined,
     demo: !!t.demo,
     hasCert: !!t.cert_pfx_enc,
     certThumbprint: t.cert_thumbprint || '',
@@ -67,20 +87,28 @@ function listTenants() {
 
 const cleanOrg = s => String(s || '').trim().toLowerCase();
 const cleanGuid = s => String(s || '').trim();
+const cleanEmail = s => {
+  const v = String(s || '').trim().toLowerCase();
+  if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new HttpError(400, `Indirizzo email non valido: ${v}`);
+  return v;
+};
 
 function createTenant(body, actor) {
   const name = String(body.name || '').trim();
   if (!name) throw new HttpError(400, 'Il nome del tenant è obbligatorio');
+  const provider = body.provider === undefined ? 'm365' : String(body.provider);
+  if (!PROVIDERS[provider]) throw new HttpError(400, `Piattaforma non valida: ${provider}`);
   const ts = now();
   const id = tx(() => {
-    const r = run('INSERT INTO tenants (name, organization, app_id, demo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-      name, cleanOrg(body.organization), cleanGuid(body.appId), body.demo ? 1 : 0, ts, ts);
+    const r = run('INSERT INTO tenants (name, provider, organization, app_id, gw_admin_email, demo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      name, provider, cleanOrg(body.organization), provider === 'm365' ? cleanGuid(body.appId) : '',
+      provider === 'google' ? cleanEmail(body.gwAdminEmail) : '', body.demo ? 1 : 0, ts, ts);
     const tid = Number(r.lastInsertRowid);
     DEFAULT_PLACEHOLDERS.forEach((p, i) => run('INSERT INTO placeholders (tenant_id, position, name, expression, fallback) VALUES (?, ?, ?, ?, ?)', tid, i, p.name, p.expression, p.fallback));
     run('INSERT INTO templates (tenant_id, name, html, created_at, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)', tid, 'Standard aziendale', DEFAULT_TEMPLATE, ts, ts, actor);
     return tid;
   });
-  logHistory({ tenantId: id, actor, source: 'manual', action: 'tenant.created', details: { name, organization: cleanOrg(body.organization) } });
+  logHistory({ tenantId: id, actor, source: 'manual', action: 'tenant.created', details: { name, provider, organization: cleanOrg(body.organization) } });
   return tenantView(getTenant(id));
 }
 
@@ -90,26 +118,63 @@ function updateTenant(id, body, actor) {
   if (!name) throw new HttpError(400, 'Il nome del tenant è obbligatorio');
   const org = body.organization !== undefined ? cleanOrg(body.organization) : t.organization;
   const appId = body.appId !== undefined ? cleanGuid(body.appId) : t.app_id;
-  run('UPDATE tenants SET name = ?, organization = ?, app_id = ?, updated_at = ? WHERE id = ?', name, org, appId, now(), t.id);
-  if (org !== t.organization || appId !== t.app_id) resetWorker(t.id);
-  logHistory({ tenantId: t.id, actor, source: 'manual', action: 'tenant.updated', details: { name, organization: org, appId } });
+  const admin = body.gwAdminEmail !== undefined ? cleanEmail(body.gwAdminEmail) : t.gw_admin_email;
+  run('UPDATE tenants SET name = ?, organization = ?, app_id = ?, gw_admin_email = ?, updated_at = ? WHERE id = ?', name, org, appId, admin, now(), t.id);
+  if (org !== t.organization || appId !== t.app_id || admin !== t.gw_admin_email) resetConnection(t);
+  const details = { name, organization: org };
+  if (providerOf(t) === 'm365') details.appId = appId;
+  if (providerOf(t) === 'google') details.gwAdminEmail = admin;
+  logHistory({ tenantId: t.id, actor, source: 'manual', action: 'tenant.updated', details });
   return tenantView(getTenant(t.id));
 }
 
 function deleteTenant(id, actor) {
   const t = getTenant(id);
-  resetWorker(t.id);
+  resetConnection(t);
   run('DELETE FROM tenants WHERE id = ?', t.id);
   logHistory({ actor, source: 'manual', action: 'tenant.deleted', details: { id: t.id, name: t.name, organization: t.organization } });
 }
 
+function requireProvider(t, provider, what) {
+  if (providerOf(t) !== provider) throw new HttpError(400, `${what} è disponibile solo per i tenant ${PROVIDERS[provider].label}`);
+}
+
 function setCertificate(id, cert, actor) {
   const t = getTenant(id);
+  requireProvider(t, 'm365', 'Il certificato');
   run(`UPDATE tenants SET cert_pfx_enc = ?, cert_password_enc = ?, cert_thumbprint = ?, cert_subject = ?, cert_expires = ?, cert_cer = ?, updated_at = ? WHERE id = ?`,
     secrets.encrypt(cert.pfx), secrets.encrypt(cert.password || ''), cert.thumbprint, cert.subject, cert.expires, cert.cer, now(), t.id);
-  resetWorker(t.id);
+  resetConnection(t);
   logHistory({ tenantId: t.id, actor, source: 'manual', action: 'tenant.certificate', details: { thumbprint: cert.thumbprint, expires: cert.expires, generated: !!cert.generated } });
   return tenantView(getTenant(t.id));
+}
+
+/** Salva la chiave JSON dell'account di servizio Google (cifrata). */
+function setServiceAccount(id, json, actor) {
+  const t = getTenant(id);
+  requireProvider(t, 'google', 'L\'account di servizio');
+  let sa;
+  try { sa = google.parseServiceAccount(json); } catch (e) { throw new HttpError(400, e.message); }
+  resetConnection(t);
+  run('UPDATE tenants SET gw_sa_enc = ?, gw_sa_email = ?, gw_client_id = ?, updated_at = ? WHERE id = ?',
+    secrets.encrypt(JSON.stringify(sa)), sa.client_email, sa.client_id, now(), t.id);
+  logHistory({ tenantId: t.id, actor, source: 'manual', action: 'tenant.credentials', details: { serviceAccount: sa.client_email, clientId: sa.client_id, project: sa.project_id } });
+  return tenantView(getTenant(t.id));
+}
+
+/** Verifica la connessione alla piattaforma del tenant. */
+async function testTenant(t) {
+  resetConnection(t);
+  const started = Date.now();
+  try {
+    const r = await driverFor(t).test();
+    if (r.postponeRoaming !== undefined) run('UPDATE tenants SET roaming_postponed = ? WHERE id = ?', !!r.postponeRoaming, t.id);
+    run('UPDATE tenants SET last_error = NULL WHERE id = ?', t.id);
+    return { ok: true, organization: r.name, postponeRoaming: r.postponeRoaming, gmail: r.gmail, warning: r.gmailError || undefined, ms: Date.now() - started };
+  } catch (e) {
+    run('UPDATE tenants SET last_error = ? WHERE id = ?', e.message, t.id);
+    return { ok: false, error: e.message, ms: Date.now() - started };
+  }
 }
 
 /* ------------------------------------------------------------------ caselle e firme */
@@ -160,6 +225,12 @@ function diffAttributes(oldA, newA) {
 }
 
 async function syncUsers(tenant, ctx) {
+  if (!capsOf(tenant).remoteUsers) {
+    // tenant locale: gli utenti si gestiscono a mano, non c'è nulla da sincronizzare
+    run('UPDATE tenants SET users_synced_at = ?, last_error = NULL WHERE id = ?', now(), tenant.id);
+    const n = get('SELECT COUNT(*) AS n FROM mailboxes WHERE tenant_id = ? AND removed = 0', tenant.id).n;
+    return { total: n, added: 0, removed: 0, changed: 0 };
+  }
   let list;
   try {
     list = await driverFor(tenant).getUsers();
@@ -247,6 +318,9 @@ async function applySignature(tenant, id, sig, ctx) {
   const row = getMailbox(tenant.id, id);
   const html = String(sig.html || '');
   const action = html.trim() ? 'signature.set' : 'signature.clear';
+  const caps = capsOf(tenant);
+  if (!caps.autoFlags) sig = { ...sig, autoNew: undefined, autoReply: undefined };
+  if (!caps.textVersion && providerOf(tenant) !== 'local') sig = { ...sig, text: undefined };
   let res;
   try {
     res = await driverFor(tenant).setSignature(row.id, { html, text: sig.text, autoNew: sig.autoNew, autoReply: sig.autoReply });
@@ -288,16 +362,97 @@ function setMailboxesDisabled(tenantId, ids, disabled, actor) {
 }
 
 async function getOrgConfig(tenant) {
+  if (!capsOf(tenant).roaming) return { notApplicable: true, name: tenant.name, postponeRoaming: null };
   const c = await driverFor(tenant).getOrgConfig();
   run('UPDATE tenants SET roaming_postponed = ?, last_error = NULL WHERE id = ?', !!c.postponeRoaming, tenant.id);
   return c;
 }
 
 async function setOrgConfig(tenant, postpone, ctx) {
+  if (!capsOf(tenant).roaming) throw new HttpError(400, 'Le roaming signatures riguardano solo i tenant Microsoft 365');
   const r = await driverFor(tenant).setOrgConfig(!!postpone);
   run('UPDATE tenants SET roaming_postponed = ? WHERE id = ?', !!postpone, tenant.id);
   logHistory({ tenantId: tenant.id, actor: ctx.actor, source: 'manual', action: 'tenant.roaming', newValue: postpone ? 'posticipate' : 'attive', details: { postponeRoaming: !!postpone } });
   return r;
+}
+
+/* ------------------------------------------------------------------ utenti dei tenant locali */
+
+function cleanAttributes(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj && typeof obj === 'object' ? obj : {})) {
+    const key = String(k).trim();
+    const val = v == null ? '' : String(v).trim();
+    if (!key || !val) continue;
+    if (!/^[\w.\-]+$/.test(key)) throw new HttpError(400, `Nome attributo non valido: ${key} (solo lettere, numeri, _ . -)`);
+    out[key] = val;
+  }
+  return out;
+}
+
+function normalizeLocalUser(body, prevId) {
+  const id = prevId || cleanEmail(body.id || body.email || (body.attributes && body.attributes.PrimarySmtpAddress));
+  if (!id) throw new HttpError(400, 'L\'indirizzo email dell\'utente è obbligatorio');
+  const attributes = cleanAttributes(body.attributes);
+  attributes.PrimarySmtpAddress = id;
+  const displayName = String(body.displayName || attributes.DisplayName ||
+    [attributes.FirstName, attributes.LastName].filter(Boolean).join(' ') || id).trim();
+  attributes.DisplayName = displayName;
+  const type = body.type === 'SharedMailbox' ? 'SharedMailbox' : 'UserMailbox';
+  return { id, displayName, type, attributes };
+}
+
+/** Crea o aggiorna un utente di un tenant locale, registrando lo storico. Restituisce 'added' | 'changed' | 'unchanged'. */
+function upsertLocalUser(tenant, body, actor, prevId) {
+  requireProvider(tenant, 'local', 'La gestione manuale degli utenti');
+  const u = normalizeLocalUser(body, prevId);
+  const ts = now();
+  const existing = get('SELECT * FROM mailboxes WHERE tenant_id = ? AND id = ?', tenant.id, u.id);
+  if (prevId && !existing) throw new HttpError(404, `Utente ${prevId} non trovato`);
+  if (!existing) {
+    run(`INSERT INTO mailboxes (tenant_id, id, display_name, upn, type, attributes, sig_html, sig_text, sig_checked_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, '', '', ?, ?)`, tenant.id, u.id, u.displayName, u.id, u.type, JSON.stringify(u.attributes), ts, ts);
+    logHistory({ tenantId: tenant.id, actor, source: 'manual', action: 'user.added', mailbox: u.id, details: { displayName: u.displayName, type: u.type } });
+    return 'added';
+  }
+  const changes = diffAttributes(JSON.parse(existing.attributes || '{}'), u.attributes);
+  if (existing.type !== u.type) changes.Type = [existing.type || '', u.type];
+  const revived = !!existing.removed;
+  run('UPDATE mailboxes SET display_name = ?, upn = ?, type = ?, attributes = ?, removed = 0, updated_at = ? WHERE tenant_id = ? AND id = ?',
+    u.displayName, u.id, u.type, JSON.stringify(u.attributes), ts, tenant.id, existing.id);
+  if (revived) logHistory({ tenantId: tenant.id, actor, source: 'manual', action: 'user.added', mailbox: existing.id, details: { displayName: u.displayName, type: u.type } });
+  if (!Object.keys(changes).length) return revived ? 'added' : 'unchanged';
+  logHistory({
+    tenantId: tenant.id, actor, source: 'manual', action: 'user.attributes', mailbox: existing.id,
+    oldValue: Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v[0]])),
+    newValue: Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v[1]])),
+    details: { fields: Object.keys(changes) },
+  });
+  return revived ? 'added' : 'changed';
+}
+
+function saveLocalUser(tenant, prevId, body, actor) {
+  const id = tx(() => {
+    upsertLocalUser(tenant, body, actor, prevId);
+    return prevId || normalizeLocalUser(body).id;
+  });
+  return mailboxView(getMailbox(tenant.id, id));
+}
+
+function importLocalUsers(tenant, list, actor) {
+  if (!Array.isArray(list) || !list.length) throw new HttpError(400, 'Nessun utente da importare');
+  const stats = { added: 0, changed: 0, unchanged: 0 };
+  tx(() => {
+    for (const u of list) stats[upsertLocalUser(tenant, u, actor)]++;
+  });
+  return stats;
+}
+
+function deleteLocalUser(tenant, id, actor) {
+  requireProvider(tenant, 'local', 'La gestione manuale degli utenti');
+  const row = getMailbox(tenant.id, id);
+  run('DELETE FROM mailboxes WHERE tenant_id = ? AND id = ?', tenant.id, row.id);
+  logHistory({ tenantId: tenant.id, actor, source: 'manual', action: 'user.removed', mailbox: row.id, oldValue: row.sig_html || null, details: { displayName: row.display_name } });
 }
 
 /* ------------------------------------------------------------------ template e placeholder */
@@ -538,6 +693,7 @@ function systemLog(limit = 100) {
 
 module.exports = {
   DEFAULT_TEMPLATE, getTenant, tenantView, listTenants, createTenant, updateTenant, deleteTenant, setCertificate,
+  setServiceAccount, testTenant, saveLocalUser, importLocalUsers, deleteLocalUser,
   listMailboxes, setMailboxesDisabled, syncUsers, readSignature, applySignature, getOrgConfig, setOrgConfig,
   listTemplates, getTemplate, saveTemplate, deleteTemplate, getPlaceholders, savePlaceholders,
   listSchedules, saveSchedule, deleteSchedule, runSchedule, listHistory, getHistoryEntry, systemLog,

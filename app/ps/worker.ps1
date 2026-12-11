@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 <#
-    Worker PowerShell di M365 Signature Manager.
+    Worker PowerShell di Email Signature Manager (tenant Microsoft 365).
     Riceve comandi JSON (uno per riga) su stdin e risponde su stdout con righe che iniziano con "@@".
     Un processo per tenant, autenticazione app-only con certificato (Connect-ExchangeOnline -Certificate).
 #>

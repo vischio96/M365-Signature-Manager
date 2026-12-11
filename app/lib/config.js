@@ -34,7 +34,7 @@ module.exports = {
   ALLOWED_EMAILS: list(process.env.ALLOWED_EMAILS),
   ALLOWED_DOMAINS: list(process.env.ALLOWED_DOMAINS),
 
-  UPDATE_REPO: process.env.UPDATE_REPO || 'vischio96/M365-Signature-Manager',
+  UPDATE_REPO: process.env.UPDATE_REPO || 'vischio96/Email-Signature-Manager',
   UPDATE_CHECK: bool(process.env.UPDATE_CHECK, true),
   GITHUB_TOKEN: process.env.GITHUB_TOKEN || '',
 

@@ -41,7 +41,7 @@ h4 { margin: 12px 0 6px; font-size: 13px; }
 }
 .brand { font-weight: 700; font-size: 16px; white-space: nowrap; }
 .brand .ver { font-weight: 400; font-size: 11px; color: #9fb0d0; margin-left: 4px; }
-.tenant-select { background: #22325a; color: #fff; border-color: #34477a; max-width: 340px; font-weight: 600; }
+.tenant-select { background: #22325a; color: #fff; border-color: #34477a; max-width: 420px; font-weight: 600; }
 .tabs { display: flex; gap: 0; align-self: stretch; flex-wrap: wrap; }
 .tabs button {
   background: none; border: 0; color: #c5cde0; padding: 0 10px; cursor: pointer; font: inherit;
@@ -80,7 +80,7 @@ h4 { margin: 12px 0 6px; font-size: 13px; }
 .btn.toggled { background: var(--accent); border-color: var(--accent); color: #fff; }
 .link { background: none; border: 0; color: var(--primary); cursor: pointer; font: inherit; padding: 0; }
 .link:hover { text-decoration: underline; }
-input[type=search], input:not([type]), input[type=text], input[type=password], input[type=number], input[type=time], select, textarea {
+input[type=search], input:not([type]), input[type=text], input[type=email], input[type=password], input[type=number], input[type=time], select, textarea {
   font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: var(--text);
   min-width: 0;
 }
@@ -373,3 +373,62 @@ dialog::backdrop { background: rgba(10,20,40,.45); }
   .pane { height: 440px; }
   .sidebar { width: 280px; flex-basis: 280px; }
 }
+
+/* ---------- piattaforme dei tenant (Microsoft 365, Google Workspace, locale) ---------- */
+.prov-logo { width: 18px; height: 18px; flex: 0 0 auto; object-fit: contain; }
+.prov-logo.lg { width: 34px; height: 34px; }
+.tenant-pick { display: flex; align-items: center; gap: 6px; }
+.tenant-pick .prov-logo { background: #fff; border-radius: 5px; padding: 3px; width: 26px; height: 26px; }
+.tn-title { display: flex; align-items: center; gap: 12px; }
+.tn-title h2 { margin: 0; }
+.list li .prov-logo { width: 22px; height: 22px; }
+
+.prov-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin: 6px 0; }
+.prov-opt { display: flex; align-items: flex-start; gap: 10px; border: 2px solid var(--border); border-radius: var(--radius); padding: 12px; cursor: pointer; background: #fff; }
+.prov-opt:hover { border-color: #9cc0ee; }
+.prov-opt:has(input:checked) { border-color: var(--primary); background: #f2f7fe; }
+.prov-opt input { margin-top: 2px; }
+.prov-opt img { width: 32px; height: 32px; flex: 0 0 auto; }
+.prov-opt span { display: flex; flex-direction: column; gap: 4px; }
+.prov-opt small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+
+/* elementi visibili solo per la piattaforma del tenant attivo (body[data-provider]) */
+body:not([data-provider=m365]) .m365-only { display: none !important; }
+body:not([data-provider=google]) .google-only { display: none !important; }
+body:not([data-provider=local]) .local-only { display: none !important; }
+body[data-provider=local] .remote-only { display: none !important; }
+/* sezioni della scheda Tenant per la piattaforma del tenant in modifica */
+#tnDetail:not([data-prov=m365]) .tn-m365 { display: none !important; }
+#tnDetail:not([data-prov=google]) .tn-google { display: none !important; }
+#tnDetail:not([data-prov=local]) .tn-local { display: none !important; }
+#tnDetail[data-prov=local] .tn-remote { display: none !important; }
+
+/* ---------- utenti locali ---------- */
+.lu-wrap { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.lu-wrap thead th { position: sticky; top: 0; background: #f5f7fa; }
+.lu-attrs td { padding: 3px 6px; }
+.lu-attrs input { width: 100%; }
+.lu-attrs td:last-child { width: 40px; }
+
+/* ---------- contenuti remoti ---------- */
+details.remote-card > summary { cursor: pointer; list-style: none; margin-bottom: 0; }
+details.remote-card > summary::-webkit-details-marker { display: none; }
+details.remote-card > summary h3::before { content: '▸ '; color: var(--muted); }
+details.remote-card[open] > summary h3::before { content: '▾ '; }
+details.remote-card[open] > summary { margin-bottom: 10px; }
+.remote h4 { margin: 12px 0 6px; font-size: 13px; }
+.remote h4:first-child { margin-top: 0; }
+.remote table { width: 100%; border-collapse: collapse; }
+.remote th { text-align: left; font-size: 11.5px; color: var(--muted); font-weight: 600; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.remote td { padding: 6px 8px; border-bottom: 1px solid #eef0f4; vertical-align: middle; font-size: 12.5px; word-break: break-all; }
+.remote td.thumb { width: 86px; }
+.remote .thumb-box { width: 76px; height: 48px; display: flex; align-items: center; justify-content: center; background: repeating-conic-gradient(#f1f3f7 0 25%, #fff 0 50%) 0 0 / 12px 12px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.remote .thumb-box img { max-width: 100%; max-height: 100%; }
+.remote .thumb-box.broken { background: #fde2e2; color: #a12727; font-size: 10px; line-height: 1.15; text-align: center; padding: 2px; word-break: normal; }
+.remote .url { font-family: Consolas, monospace; font-size: 12px; }
+.remote .url a { color: var(--primary); text-decoration: none; }
+.remote .url a:hover { text-decoration: underline; }
+.remote .resolved { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.remote .hosts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.remote .issue { color: var(--warn); font-size: 11.5px; margin-top: 2px; word-break: normal; }
+.remote .none { color: var(--muted); font-size: 12.5px; }

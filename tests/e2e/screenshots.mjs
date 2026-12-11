@@ -1,11 +1,12 @@
 // Genera gli screenshot della documentazione contro un container avviato con DEMO=true.
 // Uso: BASE=http://localhost:8080 PASSWORD=... node screenshots.mjs
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const BASE = process.env.BASE || 'http://localhost:8080';
 const PASSWORD = process.env.PASSWORD;
-const OUT = new URL('./out/', import.meta.url).pathname;
+const OUT = fileURLToPath(new URL('./out/', import.meta.url));
 fs.mkdirSync(OUT, { recursive: true });
 
 const browser = await chromium.launch();
@@ -87,6 +88,13 @@ await page.waitForSelector('#dlgSchedule[open]');
 await shot('08-pianificazione-modifica');
 await page.click('#scCancel');
 
+// ---- contenuti remoti del template (immagini, link, domini)
+await page.click('#tplList li[data-id] >> nth=1');
+await page.waitForSelector('#tplRemote table');
+await page.locator('#tplRemoteCard').scrollIntoViewIfNeeded();
+await shot('17-contenuti-remoti', 1500);
+if (!(await page.locator('#tplRemoteSummary').textContent()).includes('3 immagini')) throw new Error('Contenuti remoti: attese 3 immagini');
+
 // ---- placeholder
 await tab('placeholders');
 await shot('09-placeholder');
@@ -104,12 +112,32 @@ await page.waitForSelector('#dlgHistory[open]');
 await shot('12-storico-attributi');
 await page.click('#hdClose');
 
-// ---- tenant
+// ---- tenant: scelta della piattaforma e loghi
 await tab('tenants');
+if ((await page.locator('#tnList li .prov-logo').count()) < 3) throw new Error('Loghi delle piattaforme mancanti nella lista dei tenant');
 await page.click('#tnNew');
 await shot('13-tenant');
-await page.locator('.step').nth(3).scrollIntoViewIfNeeded();
+await page.locator('#tnDetail .tn-m365 .step').nth(3).scrollIntoViewIfNeeded();
 await shot('16-tenant-guida-ruolo');
+await page.click('label.prov-opt:has(input[value=google])');
+await page.waitForSelector('#tnDetail[data-prov=google]');
+await page.locator('#tnDetail .tn-google.guide').scrollIntoViewIfNeeded();
+await shot('18-tenant-google');
+
+// ---- tenant locale: utenti creati a mano
+await page.selectOption('#tenantSelect', await page.locator('#tenantSelect option', { hasText: /·\s+Locale$/ }).first().getAttribute('value'));
+await page.waitForFunction(() => document.body.dataset.provider === 'local');
+await tab('users');
+await page.waitForSelector('#userList li[data-id]');
+if (await page.locator('#btnReloadUsers').isVisible()) throw new Error('Tenant locale: il pulsante di sincronizzazione non deve comparire');
+await page.click('#userList li[data-id] >> nth=0');
+await page.waitForSelector('#userDetail:not(.hidden)');
+await shot('19-tenant-locale', 1000);
+await page.click('#udEditUser');
+await page.waitForSelector('#dlgLocalUser[open]');
+await shot('20-utente-locale');
+await page.click('#luCancel');
+await tab('tenants');
 
 // ---- impostazioni
 await tab('settings');

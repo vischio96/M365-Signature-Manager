@@ -39,12 +39,21 @@ const ACTION_LABELS = {
   'template.deleted': 'Template eliminato', 'placeholders.saved': 'Placeholder modificati', 'schedule.created': 'Pianificazione creata',
   'schedule.updated': 'Pianificazione modificata', 'schedule.deleted': 'Pianificazione eliminata', 'schedule.run': 'Pianificazione eseguita',
   'tenant.created': 'Tenant creato', 'tenant.updated': 'Tenant modificato', 'tenant.deleted': 'Tenant eliminato',
-  'tenant.certificate': 'Certificato impostato', 'tenant.roaming': 'Roaming signatures', 'auth.login': 'Accesso',
+  'tenant.certificate': 'Certificato impostato', 'tenant.credentials': 'Account di servizio Google impostato', 'tenant.roaming': 'Roaming signatures', 'auth.login': 'Accesso',
   'auth.denied': 'Accesso negato', 'settings.auth': 'Impostazioni di accesso', 'settings.password': 'Password admin cambiata',
   'appuser.disabled': 'Utente app disabilitato', 'appuser.enabled': 'Utente app riabilitato', 'app.update': 'Aggiornamento applicazione',
 };
 const SOURCE_LABELS = { manual: 'Manuale', bulk: 'Massivo', schedule: 'Pianificato', sync: 'Sincronizzazione', scan: 'Scansione', system: 'Sistema', settings: 'Impostazioni', auth: 'Accesso' };
 const DAYS = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato'];
+
+const PROVIDER_INFO = {
+  m365: { label: 'Microsoft 365', short: 'M365', logo: 'provider-m365.svg' },
+  google: { label: 'Google Workspace', short: 'Google', logo: 'provider-google.svg' },
+  local: { label: 'Locale', short: 'Locale', logo: 'provider-local.svg' },
+};
+const GW_SCOPES = ['https://www.googleapis.com/auth/admin.directory.user.readonly', 'https://www.googleapis.com/auth/gmail.settings.basic'];
+const provInfo = p => PROVIDER_INFO[p] || PROVIDER_INFO.m365;
+const providerLogo = (p, size = 22) => `<img class="prov-logo" src="${provInfo(p).logo}" alt="${esc(provInfo(p).label)}" title="${esc(provInfo(p).label)}" width="${size}" height="${size}">`;
 
 const fmtDate = iso => (iso ? new Date(iso).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const userLabel = u => `${u.displayName} — ${u.id}`;
@@ -141,10 +150,33 @@ let pvTpl;
 /** Etichetta del tenant nel menu: nome + stato delle roaming signatures. */
 function tenantOptionLabel(t) {
   const name = t.name + (t.demo && !/demo/i.test(t.name) ? ' (demo)' : '');
-  if (!t.demo && (!t.hasCert || !t.appId || !t.organization)) return `${name}  ·  ○ da configurare`;
-  if (t.roamingPostponed === true) return `${name}  ·  ✓ roaming posticipate`;
-  if (t.roamingPostponed === false) return `${name}  ·  ⚠ roaming attive`;
-  return `${name}  ·  roaming ?`;
+  const prov = provInfo(t.provider).short;
+  if (!t.configured) return `${name}  ·  ${prov}  ·  ○ da configurare`;
+  if (t.provider !== 'm365') return `${name}  ·  ${prov}`;
+  if (t.roamingPostponed === true) return `${name}  ·  ${prov}  ·  ✓ roaming posticipate`;
+  if (t.roamingPostponed === false) return `${name}  ·  ${prov}  ·  ⚠ roaming attive`;
+  return `${name}  ·  ${prov}  ·  roaming ?`;
+}
+
+/** Adatta l'interfaccia alla piattaforma del tenant attivo (logo, pulsanti, opzioni). */
+function applyProviderUi() {
+  const t = currentTenant();
+  const p = t ? t.provider : '';
+  document.body.dataset.provider = p;
+  const logo = $('#tenantLogo');
+  if (t) {
+    logo.src = provInfo(p).logo;
+    logo.alt = logo.title = provInfo(p).label;
+    logo.classList.remove('hidden');
+  } else {
+    logo.classList.add('hidden');
+  }
+  $('#udSave').textContent = p === 'local' ? 'Salva firma' : 'Carica sull\'utente';
+  if (p !== 'm365') {
+    S.roaming = false;
+    $('#roamingBanner').classList.add('hidden');
+    $('#roamingBadge').classList.add('hidden');
+  }
 }
 
 function renderTenantSelect() {
@@ -154,6 +186,7 @@ function renderTenantSelect() {
     : '<option value="">Nessun tenant</option>') +
     '<option disabled>──────────</option><option value="__new__">＋ Aggiungi tenant…</option>';
   if (S.tenantId && S.tenants.some(t => t.id === S.tenantId)) sel.value = String(S.tenantId);
+  applyProviderUi();
 }
 
 async function loadTenants() {
@@ -195,6 +228,7 @@ async function selectTenant(id) {
   S.tenantId = Number(id);
   try { localStorage.setItem('msm-tenant', String(S.tenantId)); } catch { /* ignore */ }
   $('#tenantSelect').value = S.tenantId;
+  applyProviderUi();
   S.currentUser = null;
   S.currentTpl = null;
   resetTenantData();
@@ -207,7 +241,7 @@ async function selectTenant(id) {
 async function loadOrgConfig() {
   const tid = S.tenantId;
   const t = currentTenant();
-  if (t && !t.demo && (!t.hasCert || !t.appId || !t.organization)) return;
+  if (!t || !t.configured || t.provider !== 'm365') return;
   try {
     const c = await tapi('GET', '/orgconfig');
     if (tid !== S.tenantId) return;
@@ -240,8 +274,10 @@ async function loadUsers(refresh) {
   if (!S.tenantId) return;
   const tid = S.tenantId;
   const t = currentTenant();
-  if (t && !t.demo && (!t.hasCert || !t.appId || !t.organization)) {
-    showTenantError('Tenant non ancora configurato: completa dominio, Application ID e certificato nella scheda Tenant.');
+  if (t && !t.configured) {
+    showTenantError(t.provider === 'google'
+      ? 'Tenant non ancora configurato: carica la chiave dell\'account di servizio e indica l\'email dell\'amministratore nella scheda Tenant.'
+      : 'Tenant non ancora configurato: completa dominio, Application ID e certificato nella scheda Tenant.');
     return;
   }
   busy(true, refresh ? 'Lettura di utenti e attributi dal tenant… (può richiedere qualche minuto)' : 'Caricamento utenti…');
@@ -267,6 +303,7 @@ async function loadUsers(refresh) {
     renderPhTable();
     renderOverview();
     if (S.currentUser && S.byId.has(S.currentUser)) renderAttrTable();
+    updateTplRemote();
     if (refresh) toast(`${S.users.length} caselle sincronizzate`, 'ok');
   } catch (e) {
     if (tid === S.tenantId) {
@@ -314,7 +351,7 @@ function renderUserList() {
       ${u.type === 'SharedMailbox' ? '<span class="tag">Condivisa</span>' : ''}
       <span class="dot ${st}" title="${esc(sigLabel(st))}"></span>
     </li>`;
-  }).join('') || `<li class="muted">${S.tenantId ? 'Nessuna casella corrisponde ai filtri' : 'Seleziona o crea un tenant'}</li>`;
+  }).join('') || `<li class="muted">${!S.tenantId ? 'Seleziona o crea un tenant' : !S.users.length && document.body.dataset.provider === 'local' ? 'Nessun utente: premi “+ Nuovo utente” o importa un CSV' : 'Nessuna casella corrisponde ai filtri'}</li>`;
   updateCounts();
 }
 
@@ -330,7 +367,7 @@ function updateCounts() {
 async function setUsersDisabled(ids, disabled) {
   if (!ids.length) { toast('Nessuna casella selezionata', 'error'); return; }
   const msg = disabled
-    ? `Disabilitare ${ids.length} caselle?\n\nVerranno escluse da panoramica, invii massivi e pianificazioni. Gli account Microsoft 365 non vengono modificati.`
+    ? `Disabilitare ${ids.length} caselle?\n\nVerranno escluse da panoramica, invii massivi e pianificazioni. Gli account sulla piattaforma non vengono modificati.`
     : `Riabilitare ${ids.length} caselle nella gestione delle firme?`;
   if (!confirm(msg)) return;
   try {
@@ -405,8 +442,10 @@ function applySigToEditor(sig) {
   S.udOriginal = edUser.get();
   $('#udAutoNew').checked = !!sig.autoAddSignature;
   $('#udAutoReply').checked = !!sig.autoAddSignatureOnReply;
-  $('#udState').textContent = sig.state === 'yes' ? `· letta ${fmtDate(sig.checkedAt)}` : (S.roaming ? '· nessuna firma classica (roaming attive)' : '· nessuna firma impostata');
+  const local = document.body.dataset.provider === 'local';
+  $('#udState').textContent = sig.state === 'yes' ? (local ? '· salvata nell\'app' : `· letta ${fmtDate(sig.checkedAt)}`) : (S.roaming ? '· nessuna firma classica (roaming attive)' : '· nessuna firma impostata');
   pvUser.render(true);
+  updateUserRemote();
 }
 
 async function loadSignature(id) {
@@ -467,7 +506,10 @@ async function saveUserSignature(clear = false) {
   if (!u) return;
   pvUser.syncNow();
   const html = clear ? '' : renderTpl(edUser.get(), u).html;
-  let msg = clear ? `Rimuovere la firma di ${u.displayName}?` : `Caricare la firma su ${u.displayName} (${u.id})?\nLa versione attuale resta nello storico.`;
+  const local = document.body.dataset.provider === 'local';
+  let msg = clear ? `Rimuovere la firma di ${u.displayName}?`
+    : local ? `Salvare la firma di ${u.displayName} (${u.id})?\nLa versione precedente resta nello storico. Per installarla scaricala con “⬇ Scarica HTML”.`
+      : `Caricare la firma su ${u.displayName} (${u.id})?\nLa versione attuale resta nello storico.`;
   msg += saveWarnings(html);
   if (!confirm(msg)) return;
   busy(true, 'Caricamento firma…');
@@ -484,7 +526,7 @@ async function saveUserSignature(clear = false) {
     updateDot(u.id);
     applySigToEditor(r.sig);
     loadVersions(u.id);
-    toast(`Firma aggiornata per ${u.displayName}`, 'ok');
+    toast(local ? `Firma salvata per ${u.displayName}` : `Firma aggiornata per ${u.displayName}`, 'ok');
   } catch (e) {
     toast('Errore: ' + e.message, 'error');
   } finally {
@@ -595,6 +637,7 @@ function openTemplate(t) {
   edTpl.refresh();
   renderTemplateList();
   pvTpl.render(true);
+  updateTplRemote();
   loadSchedules();
 }
 
@@ -653,6 +696,7 @@ function setTplUser(id) {
   showTplUser();
   if (pvTpl.visual) pvTpl.setVisual(false);
   else pvTpl.render(true);
+  updateTplRemote();
 }
 
 function stepTplUser(delta) {
@@ -696,6 +740,250 @@ async function importTemplates(files) {
   } catch (e) {
     toast('Errore importazione: ' + e.message, 'error');
   }
+}
+
+/* =========================================================================
+   Contenuti remoti (immagini, link e risorse esterne della firma)
+   ========================================================================= */
+const KIND_LABEL = {
+  https: 'https', http: 'http', mailto: 'email', tel: 'telefono', data: 'incorporata', cid: 'allegato (cid)',
+  placeholder: 'placeholder', relative: 'percorso relativo', anchor: 'ancora', empty: 'vuoto', javascript: 'script', file: 'file locale',
+};
+const kindPill = k => `<span class="pill ${/^(https|mailto|tel)$/.test(k) ? 'ok' : /^(http|relative|anchor|empty|javascript|cid|file)$/.test(k) ? 'warn' : ''}">${esc(KIND_LABEL[k] || k)}</span>`;
+
+function linkIssue(kind) {
+  if (kind === 'http') return 'collegamento non sicuro (http): preferisci https';
+  if (kind === 'relative' || kind === 'anchor') return 'percorso relativo: non funziona in una mail';
+  if (kind === 'empty') return 'link senza indirizzo';
+  if (kind === 'javascript') return 'i client di posta bloccano i link javascript:';
+  if (kind === 'file') return 'file locale: non raggiungibile dai destinatari';
+  return '';
+}
+
+/** HTML della sezione "Contenuti remoti" per l'HTML di una firma (placeholder risolti per `user`). */
+function remoteReport(html, user) {
+  const r = SigEngine.remoteContent(html);
+  const resolve = url => (user && String(url).includes('{{') ? renderTpl(url, user, { escape: false }).html.trim() : url);
+  const hosts = new Set();
+  const track = url => { const h = SigEngine.urlHost(url); if (h) hosts.add(h); };
+  const short = u => (u.length > 90 ? u.slice(0, 87) + '…' : u);
+  const urlCell = (raw, eff) => {
+    const shown = /^https?:/i.test(eff)
+      ? `<a href="${esc(eff)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${esc(short(raw))}</a>`
+      : esc(short(raw) || '(vuoto)');
+    return `<div class="url">${shown}</div>${eff !== raw ? `<div class="resolved">→ ${eff ? esc(short(eff)) : '<i>(vuoto per questo utente)</i>'}</div>` : ''}`;
+  };
+  const parts = [];
+
+  parts.push(`<h4>Immagini (${r.images.length})</h4>`);
+  if (r.images.length) {
+    parts.push('<table><thead><tr><th></th><th>Sorgente</th><th>Testo alternativo</th><th>Dimensioni</th><th>Tipo</th></tr></thead><tbody>');
+    r.images.forEach(img => {
+      const eff = resolve(img.src);
+      track(eff);
+      const kind = SigEngine.urlKind(eff);
+      const issue = (imageIssues(`<img src="${esc(eff)}">`)[0] || {}).reason || '';
+      const thumb = /^(https?:|data:image\/)/i.test(eff) ? `<img src="${esc(eff)}" alt="" referrerpolicy="no-referrer" loading="lazy">` : '—';
+      const declared = [img.width, img.height].filter(Boolean).join(' × ');
+      parts.push(`<tr>
+        <td class="thumb"><div class="thumb-box">${thumb}</div></td>
+        <td>${urlCell(img.src, eff)}${issue ? `<div class="issue">⚠ ${esc(issue)}</div>` : ''}</td>
+        <td>${img.alt ? esc(img.alt) : '<span class="issue">manca (consigliato)</span>'}</td>
+        <td class="nowrap">${declared ? esc(declared) : '<span class="muted">non indicate</span>'}<div class="small muted dim"></div></td>
+        <td>${kindPill(kind)}${img.count > 1 ? ` <span class="small muted">×${img.count}</span>` : ''}</td>
+      </tr>`);
+    });
+    parts.push('</tbody></table>');
+  } else parts.push('<div class="none">Nessuna immagine.</div>');
+
+  parts.push(`<h4>Link (${r.links.length})</h4>`);
+  if (r.links.length) {
+    parts.push('<table><thead><tr><th>Testo</th><th>Destinazione</th><th>Tipo</th></tr></thead><tbody>');
+    r.links.forEach(l => {
+      const eff = resolve(l.href);
+      track(eff);
+      const kind = SigEngine.urlKind(eff);
+      const issue = linkIssue(kind);
+      const text = l.text.includes('{{') && user ? renderTpl(l.text, user, { escape: false }).html : l.text;
+      parts.push(`<tr><td>${text ? esc(text) : '<span class="muted">(senza testo)</span>'}</td>
+        <td>${urlCell(l.href, eff)}${issue ? `<div class="issue">⚠ ${esc(issue)}</div>` : ''}</td>
+        <td>${kindPill(kind)}${l.count > 1 ? ` <span class="small muted">×${l.count}</span>` : ''}</td></tr>`);
+    });
+    parts.push('</tbody></table>');
+  } else parts.push('<div class="none">Nessun link.</div>');
+
+  if (r.other.length) {
+    parts.push(`<h4>Altre risorse (${r.other.length})</h4><table><thead><tr><th>Origine</th><th>Indirizzo</th><th>Tipo</th></tr></thead><tbody>`);
+    r.other.forEach(o => {
+      const eff = resolve(o.url);
+      track(eff);
+      parts.push(`<tr><td class="nowrap"><code>${esc(o.source)}</code></td><td>${urlCell(o.url, eff)}</td><td>${kindPill(SigEngine.urlKind(eff))}</td></tr>`);
+    });
+    parts.push('</tbody></table>');
+  }
+
+  if (hosts.size) {
+    parts.unshift(`<div class="hosts"><span class="small muted">Domini esterni (contattati all'apertura della mail o al clic):</span>${[...hosts].sort().map(h => `<span class="pill">${esc(h)}</span>`).join('')}</div>`);
+  }
+  const summary = `${r.images.length} immagini · ${r.links.length} link${r.other.length ? ` · ${r.other.length} altre risorse` : ''} · ${hosts.size} domini esterni`;
+  return { html: parts.join(''), summary };
+}
+
+function paintRemote(boxSel, sumSel, html, user) {
+  const box = $(boxSel);
+  const report = remoteReport(html || '', user);
+  $(sumSel).textContent = report.summary;
+  box.innerHTML = report.html;
+  // anteprime: dimensioni reali oppure segnalazione di immagine non raggiungibile
+  $$('.thumb-box img', box).forEach(img => {
+    const tr = img.closest('tr');
+    img.addEventListener('load', () => { const d = tr.querySelector('.dim'); if (d) d.textContent = `reali ${img.naturalWidth} × ${img.naturalHeight}`; });
+    img.addEventListener('error', () => { const b = img.parentElement; b.classList.add('broken'); b.textContent = 'non raggiungibile'; });
+  });
+}
+
+const updateTplRemote = debounce(() => { if (S.currentTpl && edTpl) paintRemote('#tplRemote', '#tplRemoteSummary', edTpl.get(), tplUser()); }, 400);
+const updateUserRemote = debounce(() => {
+  const u = S.byId.get(S.currentUser);
+  if (u && edUser) paintRemote('#udRemote', '#udRemoteSummary', edUser.get(), u);
+}, 400);
+
+/* =========================================================================
+   Utenti dei tenant locali
+   ========================================================================= */
+const LOCAL_ATTRS = ['FirstName', 'LastName', 'Title', 'Department', 'Company', 'Phone', 'MobilePhone', 'Office',
+  'StreetAddress', 'PostalCode', 'City', 'StateOrProvince', 'CountryOrRegion', 'WebPage'];
+const HIDDEN_LOCAL_ATTRS = ['PrimarySmtpAddress', 'DisplayName'];
+let editingLocalUser = null;
+
+const luRow = (k = '', v = '') => `<tr><td><input data-k="key" list="luAttrNames" value="${esc(k)}" placeholder="NomeAttributo"></td>
+  <td><input data-k="val" value="${esc(v)}"></td><td><button class="btn small danger-outline" data-del title="Rimuovi">✕</button></td></tr>`;
+
+function openLocalUserDialog(u) {
+  editingLocalUser = u ? u.id : null;
+  $('#luTitle').textContent = u ? `Modifica utente · ${u.displayName}` : 'Nuovo utente';
+  $('#luEmail').value = u ? u.id : '';
+  $('#luEmail').disabled = !!u;
+  $('#luName').value = u ? u.displayName : '';
+  $('#luType').value = u && u.type === 'SharedMailbox' ? 'SharedMailbox' : 'UserMailbox';
+  const attrs = u ? Object.entries(u.attributes || {}).filter(([k]) => !HIDDEN_LOCAL_ATTRS.includes(k)) : LOCAL_ATTRS.map(k => [k, '']);
+  $('#luAttrs').innerHTML = attrs.map(([k, v]) => luRow(k, v)).join('') || luRow();
+  $('#luAttrNames').innerHTML = [...new Set([...LOCAL_ATTRS, ...S.attrNames])].filter(k => !HIDDEN_LOCAL_ATTRS.includes(k)).map(n => `<option value="${esc(n)}">`).join('');
+  $('#dlgLocalUser').showModal();
+  (u ? $('#luName') : $('#luEmail')).focus();
+}
+
+async function saveLocalUserDialog() {
+  const attributes = {};
+  for (const tr of $$('#luAttrs tr')) {
+    const k = tr.querySelector('[data-k=key]').value.trim();
+    const v = tr.querySelector('[data-k=val]').value.trim();
+    if (!k || !v) continue;
+    if (!/^[\w.\-]+$/.test(k)) { toast(`Nome attributo non valido: ${k} (solo lettere, numeri, _ . -)`, 'error'); return; }
+    attributes[k] = v;
+  }
+  const body = { id: $('#luEmail').value.trim(), displayName: $('#luName').value.trim(), type: $('#luType').value, attributes };
+  if (!editingLocalUser && !body.id) { toast('Inserisci l\'indirizzo email', 'error'); return; }
+  try {
+    const u = editingLocalUser
+      ? await tapi('PUT', `/local-users/${encodeURIComponent(editingLocalUser)}`, body)
+      : await tapi('POST', '/local-users', body);
+    $('#dlgLocalUser').close();
+    const wasCurrent = S.currentUser === u.id;
+    await loadUsers(false);
+    if (wasCurrent) {
+      $('#udName').textContent = u.displayName;
+      renderAttrTable();
+      updateUserPreview();
+      updateUserRemote();
+    } else {
+      await selectUser(u.id);
+    }
+    toast(editingLocalUser ? 'Utente aggiornato' : 'Utente creato', 'ok');
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+async function deleteLocalUser() {
+  const u = S.byId.get(S.currentUser);
+  if (!u) return;
+  if (!confirm(`Eliminare l'utente ${u.displayName} (${u.id})?\nFirma e attributi restano consultabili nello storico.`)) return;
+  try {
+    await tapi('DELETE', `/local-users/${encodeURIComponent(u.id)}`);
+    S.currentUser = null;
+    S.udOriginal = '';
+    S.selected.delete(u.id);
+    $('#userDetail').classList.add('hidden');
+    $('#userEmpty').classList.remove('hidden');
+    await loadUsers(false);
+    toast('Utente eliminato');
+  } catch (e) {
+    toast('Errore: ' + e.message, 'error');
+  }
+}
+
+/** CSV con separatore ; , o tabulazione (rilevato dalla prima riga) e campi tra virgolette. */
+function parseCsv(text) {
+  const src = String(text || '').replace(/^﻿/, '');
+  const head = src.split(/\r?\n/)[0];
+  const delim = [';', ',', '\t'].map(d => [d, head.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (quoted) {
+      if (c === '"') { if (src[i + 1] === '"') { field += '"'; i++; } else quoted = false; } else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === delim) { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && src[i + 1] === '\n') i++;
+      row.push(field); rows.push(row); row = []; field = '';
+    } else field += c;
+  }
+  if (field || row.length) { row.push(field); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim()));
+}
+
+async function importUsersCsv(file) {
+  let rows;
+  try { rows = parseCsv(await file.text()); } catch { toast('File CSV non leggibile', 'error'); return; }
+  if (rows.length < 2) { toast('Il CSV deve avere una riga di intestazione e almeno un utente', 'error'); return; }
+  const header = rows[0].map(h => h.trim());
+  const find = re => header.findIndex(h => re.test(h));
+  const iMail = find(/^(e-?mail|mail|indirizzo ?e-?mail|primarysmtpaddress|id)$/i);
+  if (iMail < 0) { toast('Colonna Email mancante nel CSV', 'error'); return; }
+  const iName = find(/^(displayname|nome ?visualizzato)$/i);
+  const iType = find(/^(type|tipo)$/i);
+  const users = rows.slice(1).map(r => {
+    const attributes = {};
+    header.forEach((h, i) => {
+      if (i === iMail || i === iName || i === iType) return;
+      const key = h.replace(/[^\w.\-]/g, '');
+      if (key && (r[i] || '').trim()) attributes[key] = r[i].trim();
+    });
+    const type = iType >= 0 && /shared|condivisa/i.test(r[iType] || '') ? 'SharedMailbox' : 'UserMailbox';
+    return { id: (r[iMail] || '').trim(), displayName: iName >= 0 ? (r[iName] || '').trim() : '', type, attributes };
+  }).filter(u => u.id);
+  if (!users.length) { toast('Nessun utente con email nel CSV', 'error'); return; }
+  if (!confirm(`Importare ${users.length} utenti?\nGli utenti già presenti (stessa email) vengono aggiornati.`)) return;
+  try {
+    const r = await tapi('POST', '/local-users/import', { users });
+    await loadUsers(false);
+    toast(`Importazione completata: ${r.added} nuovi, ${r.changed} aggiornati, ${r.unchanged} invariati`, 'ok');
+  } catch (e) {
+    toast('Errore importazione: ' + e.message, 'error');
+  }
+}
+
+function downloadCsvSample() {
+  const csv = [
+    'Email;DisplayName;FirstName;LastName;Title;Department;Company;Phone;MobilePhone;StreetAddress;PostalCode;City;WebPage',
+    'megan.bowen@contoso.example;Megan Bowen;Megan;Bowen;Marketing Manager;Marketing;Contoso S.p.A.;+39 02 1234 5610;+39 333 100 0010;Via Esempio 1;20100;Milano;https://www.contoso.example',
+  ].join('\r\n');
+  downloadFile('﻿' + csv + '\r\n', 'utenti-esempio.csv', 'text/csv;charset=utf-8');
 }
 
 /* =========================================================================
@@ -1078,9 +1366,27 @@ let editingTenantId = null;
 
 function renderTenantList() {
   $('#tnList').innerHTML = S.tenants.map(t => {
-    const state = t.demo ? '<span class="pill">demo</span>' : !t.hasCert || !t.appId || !t.organization ? '<span class="pill warn">da configurare</span>' : t.lastError ? '<span class="pill err">errore</span>' : '<span class="pill ok">configurato</span>';
-    return `<li data-id="${t.id}" class="${editingTenantId === t.id ? 'active' : ''}"><div class="u-main"><div class="u-name">${esc(t.name)}</div><div class="u-mail">${esc(t.organization || '—')} · ${t.mailboxCount} caselle</div></div>${state}</li>`;
+    const state = t.demo ? '<span class="pill">demo</span>'
+      : !t.configured ? '<span class="pill warn">da configurare</span>'
+        : t.lastError ? '<span class="pill err">errore</span>'
+          : t.provider === 'local' ? '<span class="pill">manuale</span>' : '<span class="pill ok">configurato</span>';
+    return `<li data-id="${t.id}" class="${editingTenantId === t.id ? 'active' : ''}">${providerLogo(t.provider)}
+      <div class="u-main"><div class="u-name">${esc(t.name)}</div><div class="u-mail">${esc(provInfo(t.provider).label)} · ${esc(t.organization || '—')} · ${t.mailboxCount} ${t.provider === 'local' ? 'utenti' : 'caselle'}</div></div>${state}</li>`;
   }).join('') || '<li class="muted">Nessun tenant: creane uno.</li>';
+}
+
+const ORG_LABEL = {
+  m365: ['Dominio del tenant (organization)', 'cliente.onmicrosoft.com'],
+  google: ['Dominio principale di Google Workspace', 'cliente.it'],
+  local: ['Dominio (facoltativo, solo descrittivo)', 'cliente.it'],
+};
+
+function setTenantFormProvider(p) {
+  $('#tnDetail').dataset.prov = p;
+  $('#tnLogo').src = provInfo(p).logo;
+  $('#tnLogo').alt = provInfo(p).label;
+  $('#tnOrgLabel').textContent = ORG_LABEL[p][0];
+  $('#tnOrg').placeholder = ORG_LABEL[p][1];
 }
 
 function renderRolePs() {
@@ -1103,8 +1409,20 @@ function openTenant(t) {
   $('#tnName').value = t ? t.name : '';
   $('#tnOrg').value = t ? t.organization : '';
   $('#tnAppId').value = t ? t.appId : '';
+  $('#tnGwAdmin').value = t ? t.gwAdminEmail : '';
+  if (!t) $$('input[name=tnProvider]').forEach(r => { r.checked = r.value === 'm365'; });
+  setTenantFormProvider(t ? t.provider : 'm365');
+  $('#tnProvCard').classList.toggle('hidden', !!t);
+  $('#tnProvLabel').textContent = t ? `${provInfo(t.provider).label}${t.demo ? ' · dimostrativo' : ''}` : 'Scegli la piattaforma';
   $('#tnDemoNote').classList.toggle('hidden', !(t && t.demo));
   $('#tnCertCard').classList.toggle('hidden', !t || t.demo);
+  $('#tnGwCard').classList.toggle('hidden', !t || t.demo);
+  $('#tnGwFile').value = '';
+  $('#tnGwClientId').value = t ? t.gwClientId : '';
+  $('#tnGwScopes').value = ((t && t.gwScopes) || GW_SCOPES).join(',');
+  $('#tnGwStatus').innerHTML = t && t.hasServiceAccount
+    ? `<span class="pill ok">Chiave caricata</span> Account di servizio <code>${esc(t.gwServiceAccount)}</code>`
+    : '<span class="pill warn">Nessuna chiave</span> Carica il file JSON della chiave dell\'account di servizio.';
   $('#tnTestCard').classList.toggle('hidden', !t);
   $('#tnDelete').classList.toggle('hidden', !t);
   $('#tnTestResult').textContent = '';
@@ -1121,7 +1439,11 @@ function openTenant(t) {
 }
 
 async function saveTenant() {
-  const body = { name: $('#tnName').value.trim(), organization: $('#tnOrg').value.trim(), appId: $('#tnAppId').value.trim() };
+  const prov = $('#tnDetail').dataset.prov;
+  const body = { name: $('#tnName').value.trim(), organization: $('#tnOrg').value.trim() };
+  if (prov === 'm365') body.appId = $('#tnAppId').value.trim();
+  if (prov === 'google') body.gwAdminEmail = $('#tnGwAdmin').value.trim();
+  if (!editingTenantId) body.provider = prov;
   if (!body.name) { toast('Il nome è obbligatorio', 'error'); return; }
   try {
     const t = editingTenantId ? await api('PUT', `/api/tenants/${editingTenantId}`, body) : await api('POST', '/api/tenants', body);
@@ -1369,6 +1691,20 @@ function bindEvents() {
   $('#btnSelectVisible').addEventListener('click', () => { S.visible.forEach(u => S.selected.add(u.id)); renderUserList(); });
   $('#btnClearSel').addEventListener('click', () => { S.selected.clear(); renderUserList(); });
   $('#btnReloadUsers').addEventListener('click', () => loadUsers(true));
+  $('#btnNewUser').addEventListener('click', () => openLocalUserDialog(null));
+  $('#btnImportUsers').addEventListener('click', () => $('#usersCsvFile').click());
+  $('#usersCsvFile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) importUsersCsv(f); });
+  $('#btnCsvSample').addEventListener('click', downloadCsvSample);
+  $('#udEditUser').addEventListener('click', () => { const u = S.byId.get(S.currentUser); if (u) openLocalUserDialog(u); });
+  $('#udDeleteUser').addEventListener('click', deleteLocalUser);
+  $('#luAddAttr').addEventListener('click', () => {
+    $('#luAttrs').insertAdjacentHTML('beforeend', luRow());
+    const keys = $$('#luAttrs [data-k=key]');
+    keys[keys.length - 1].focus();
+  });
+  $('#luAttrs').addEventListener('click', e => { if (e.target.matches('[data-del]')) e.target.closest('tr').remove(); });
+  $('#luSave').addEventListener('click', saveLocalUserDialog);
+  $('#luCancel').addEventListener('click', () => $('#dlgLocalUser').close());
   $('#btnScan').addEventListener('click', e => scanSignatures(S.scanning ? [] : filteredUsers(), '#scanProgress', e.currentTarget));
 
   // Dettaglio utente
@@ -1550,6 +1886,14 @@ function bindEvents() {
     if (li) openTenant(S.tenants.find(t => String(t.id) === li.dataset.id));
   });
   $('#tnSave').addEventListener('click', saveTenant);
+  $$('input[name=tnProvider]').forEach(r => r.addEventListener('change', () => { if (!editingTenantId) setTenantFormProvider(r.value); }));
+  $('#tnGwUpload').addEventListener('click', async () => {
+    const file = $('#tnGwFile').files[0];
+    if (!file) { toast('Seleziona il file JSON della chiave', 'error'); return; }
+    const json = await file.text();
+    tenantAction(() => api('POST', `/api/tenants/${editingTenantId}/google/service-account`, { json }),
+      'Chiave caricata: autorizza il Client ID nella delega a livello di dominio e poi verifica la connessione');
+  });
   $('#tnAppId').addEventListener('input', renderRolePs);
   $('#tnDelete').addEventListener('click', async () => {
     const t = S.tenants.find(x => x.id === editingTenantId);
@@ -1584,8 +1928,12 @@ function bindEvents() {
     $('#tnTestResult').innerHTML = '<span class="muted">Connessione in corso… (la prima volta può richiedere fino a un minuto)</span>';
     try {
       const r = await api('POST', `/api/tenants/${editingTenantId}/test`, {});
+      const tt = S.tenants.find(x => x.id === editingTenantId);
+      const extra = tt && tt.provider === 'google'
+        ? (r.gmail === false ? ` · <span class="warn-text">directory raggiungibile, ma Gmail non accessibile per l'amministratore: ${esc(r.warning || '')}</span>` : ' · directory e Gmail raggiungibili')
+        : ` · roaming signatures ${r.postponeRoaming ? 'posticipate' : 'attive'}`;
       $('#tnTestResult').innerHTML = r.ok
-        ? `<span class="pill ok">Connessione riuscita</span> ${esc(r.organization)} · roaming signatures ${r.postponeRoaming ? 'posticipate' : 'attive'} · ${(r.ms / 1000).toFixed(1)} s`
+        ? `<span class="pill ok">Connessione riuscita</span> ${esc(r.organization)}${extra} · ${(r.ms / 1000).toFixed(1)} s`
         : `<span class="pill err">Connessione non riuscita</span> <span class="warn-text">${esc(r.error)}</span>`;
       await loadTenants();
       if (r.ok && editingTenantId === S.tenantId) loadOrgConfig();
@@ -1619,8 +1967,8 @@ function bindEvents() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
-  edUser = makeEditor($('#udEditor'), updateUserPreview);
-  edTpl = makeEditor($('#tplEditor'), updateTplPreview);
+  edUser = makeEditor($('#udEditor'), () => { updateUserPreview(); updateUserRemote(); });
+  edTpl = makeEditor($('#tplEditor'), () => { updateTplPreview(); updateTplRemote(); });
   pvUser = makePreview({
     iframe: $('#udPreview'), editor: edUser, toggleBtn: $('#udVisual'), labelEl: $('#udPvLabel'), infoEl: $('#udMissing'),
     enabled: () => !!S.currentUser, placeholderNames,

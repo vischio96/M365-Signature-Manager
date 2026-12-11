@@ -4,7 +4,6 @@ const { spawn } = require('child_process');
 const config = require('./config');
 const { get } = require('./db');
 const secrets = require('./secrets');
-const demo = require('./demo');
 
 const WORKER_SCRIPT = path.join(config.APP_DIR, 'ps', 'worker.ps1');
 
@@ -95,7 +94,7 @@ class PwshWorker {
     const key = `${t.organization}|${t.app_id}|${t.cert_thumbprint}`;
     if (this.proc && this.connectedKey === key) return;
     if (!t.organization || !t.app_id || !t.cert_pfx_enc) {
-      throw new Error('Tenant non configurato: servono dominio del tenant, Application ID e certificato (scheda Tenant)');
+      throw new Error('Tenant Microsoft 365 non configurato: servono dominio del tenant, Application ID e certificato (scheda Tenant)');
     }
     await this.raw('connect', {
       organization: t.organization,
@@ -134,11 +133,6 @@ function realDriver(tenantId) {
   };
 }
 
-/** Driver per il tenant: PowerShell reale oppure dati dimostrativi. */
-function driverFor(tenant) {
-  return tenant.demo ? demo.driver(tenant.id) : realDriver(tenant.id);
-}
-
 function resetWorker(tenantId) {
   const w = workers.get(tenantId);
   if (w) w.kill();
@@ -155,4 +149,4 @@ async function pwshInfo() {
   try { return await w.raw('ping', {}, 60000); } finally { w.kill(); }
 }
 
-module.exports = { driverFor, resetWorker, killAll, pwshInfo };
+module.exports = { realDriver, resetWorker, killAll, pwshInfo };

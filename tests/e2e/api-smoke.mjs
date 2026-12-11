@@ -1,6 +1,7 @@
 // Test di fumo delle API contro un container avviato con DEMO=true.
 // Uso: BASE=http://localhost:8080 PASSWORD=... node tests/e2e/api-smoke.mjs
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 
 const BASE = process.env.BASE || 'http://localhost:8080';
 const PASSWORD = process.env.PASSWORD;
@@ -40,8 +41,11 @@ let tid;
 let users;
 await step('tenant demo presente', async () => {
   const t = await call('GET', '/api/tenants');
-  const demo = t.find(x => x.demo);
-  assert.ok(demo, 'tenant demo mancante');
+  const demo = t.find(x => x.demo && x.provider === 'm365');
+  assert.ok(demo, 'tenant demo Microsoft 365 mancante');
+  assert.ok(t.find(x => x.demo && x.provider === 'google'), 'tenant demo Google Workspace mancante');
+  assert.ok(t.find(x => x.demo && x.provider === 'local'), 'tenant demo locale mancante');
+  assert.ok(t.every(x => x.configured), 'i tenant demo devono risultare configurati');
   tid = demo.id;
 });
 await step('utenti e attributi', async () => {
@@ -116,6 +120,73 @@ await step('creazione tenant reale (non configurato)', async () => {
   assert.match(c.certThumbprint, /^[0-9A-F]{40}$/);
   const cer = await call('GET', `/api/tenants/${t.id}/certificate.cer`, undefined, { raw: true });
   assert.match(cer, /BEGIN CERTIFICATE/);
+  await call('DELETE', `/api/tenants/${t.id}`);
+});
+await step('tenant Google Workspace (demo): utenti, firme, niente roaming', async () => {
+  const g = (await call('GET', '/api/tenants')).find(x => x.demo && x.provider === 'google');
+  assert.equal(g.caps.roaming, false);
+  const r = await call('GET', `/api/t/${g.id}/users`);
+  assert.ok(r.users.length >= 10);
+  assert.ok(r.users.every(u => u.type === 'UserMailbox'), 'Google Workspace non ha caselle condivise');
+  const u = r.users[0];
+  const html = `<p>Gmail ${Date.now()}</p>`;
+  const w = await call('POST', `/api/t/${g.id}/signature`, { id: u.id, html, autoAddSignature: true });
+  assert.equal(w.sig.html, html);
+  const oc = await call('GET', `/api/t/${g.id}/orgconfig`);
+  assert.equal(oc.notApplicable, true);
+  await call('POST', `/api/t/${g.id}/orgconfig`, { postponeRoaming: true }, { expect: 400 });
+  await call('POST', `/api/tenants/${g.id}/certificate/generate`, {}, { expect: 400 });
+  const test = await call('POST', `/api/tenants/${g.id}/test`, {});
+  assert.equal(test.ok, true);
+});
+await step('tenant Google Workspace reale: chiave dell\'account di servizio', async () => {
+  const t = await call('POST', '/api/tenants', { name: 'Workspace di prova', provider: 'google', organization: 'contoso.example', gwAdminEmail: 'admin@contoso.example' });
+  assert.equal(t.provider, 'google');
+  assert.equal(t.configured, false);
+  await call('POST', `/api/tenants/${t.id}/google/service-account`, { json: '{"type":"authorized_user"}' }, { expect: 400 });
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const json = JSON.stringify({
+    type: 'service_account', project_id: 'prova', client_email: 'sm@prova.iam.gserviceaccount.com', client_id: '123456789012345678901',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  });
+  const c = await call('POST', `/api/tenants/${t.id}/google/service-account`, { json });
+  assert.equal(c.configured, true);
+  assert.equal(c.gwClientId, '123456789012345678901');
+  assert.equal(c.gwServiceAccount, 'sm@prova.iam.gserviceaccount.com');
+  assert.ok(!JSON.stringify(c).includes('PRIVATE KEY'), 'la chiave privata non deve uscire dal server');
+  await call('POST', '/api/tenants', { name: 'x', provider: 'sconosciuto' }, { expect: 400 });
+  await call('DELETE', `/api/tenants/${t.id}`);
+});
+await step('tenant locale: utenti manuali, importazione, firme e storico', async () => {
+  const t = await call('POST', '/api/tenants', { name: 'Locale di prova', provider: 'local' });
+  assert.equal(t.provider, 'local');
+  assert.equal(t.configured, true);
+  let r = await call('GET', `/api/t/${t.id}/users`);
+  assert.equal(r.users.length, 0);
+  const u = await call('POST', `/api/t/${t.id}/local-users`, { id: 'Alex.Wilber@Contoso.example', attributes: { FirstName: 'Alex', LastName: 'Wilber', Title: 'Marketing' } });
+  assert.equal(u.id, 'alex.wilber@contoso.example');
+  assert.equal(u.displayName, 'Alex Wilber');
+  assert.equal(u.sig.state, 'no');
+  await call('POST', `/api/t/${t.id}/local-users`, { id: 'non-valida' }, { expect: 400 });
+  await call('PUT', `/api/t/${t.id}/local-users/${encodeURIComponent(u.id)}`, { displayName: 'Alex Wilber', attributes: { FirstName: 'Alex', LastName: 'Wilber', Title: 'Marketing Manager' } });
+  const h = await call('GET', `/api/t/${t.id}/history?mailbox=${encodeURIComponent(u.id)}&action=user.attributes`);
+  assert.equal(h.length, 1);
+  const imp = await call('POST', `/api/t/${t.id}/local-users/import`, { users: [
+    { id: 'megan.bowen@contoso.example', attributes: { FirstName: 'Megan', LastName: 'Bowen' } },
+    { id: 'alex.wilber@contoso.example', displayName: 'Alex Wilber', attributes: { FirstName: 'Alex', LastName: 'Wilber', Title: 'Marketing Manager' } },
+  ] });
+  assert.deepEqual(imp, { added: 1, changed: 0, unchanged: 1 });
+  const html = '<p>Firma locale</p>';
+  const w = await call('POST', `/api/t/${t.id}/signature`, { id: u.id, html, text: 'Firma locale' });
+  assert.equal(w.sig.html, html);
+  const read = await call('GET', `/api/t/${t.id}/signature?id=${encodeURIComponent(u.id)}`);
+  assert.equal(read.html, html);
+  r = await call('GET', `/api/t/${t.id}/users?refresh=1`);
+  assert.equal(r.users.length, 2);
+  await call('DELETE', `/api/t/${t.id}/local-users/${encodeURIComponent(u.id)}`);
+  r = await call('GET', `/api/t/${t.id}/users`);
+  assert.equal(r.users.length, 1);
+  await call('POST', `/api/t/${tid}/local-users`, { id: 'x@contoso.example' }, { expect: 400 });
   await call('DELETE', `/api/tenants/${t.id}`);
 });
 await step('impostazioni e registro', async () => {

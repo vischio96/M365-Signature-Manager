@@ -102,5 +102,122 @@
       .trim();
   }
 
-  return { render, resolveValue, attrValue, htmlToText, escapeHtml };
+  const ATTR_RE = /([^\s=\/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g;
+  const CSS_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/gi;
+
+  function parseAttrs(s) {
+    const out = {};
+    let m;
+    ATTR_RE.lastIndex = 0;
+    while ((m = ATTR_RE.exec(s || ''))) {
+      const k = m[1].toLowerCase();
+      if (!(k in out)) out[k] = decodeEntities(m[2] != null ? m[2] : m[3] != null ? m[3] : m[4] != null ? m[4] : '').trim();
+    }
+    return out;
+  }
+
+  /** Tipo di URL: https, http, mailto, tel, data, cid, placeholder, relative… */
+  function urlKind(url) {
+    const u = String(url || '').trim();
+    if (!u) return 'empty';
+    if (/^\{\{/.test(u)) return 'placeholder';
+    const m = u.match(/^([a-z][a-z0-9+.\-]*):/i);
+    if (m) return m[1].toLowerCase();
+    if (/^\/\//.test(u)) return 'https';
+    if (/^#/.test(u)) return 'anchor';
+    return 'relative';
+  }
+
+  function urlHost(url) {
+    const m = String(url || '').trim().match(/^(?:https?:)?\/\/([^\/?#:]+)/i);
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  /**
+   * Contenuti esterni referenziati dall'HTML di una firma:
+   *   images: { src, alt, width, height, count }
+   *   links:  { href, text, kind, host, count }
+   *   other:  { url, source, kind, host }   (sfondi, url() nei CSS, fogli di stile, VML…)
+   * Analisi basata su espressioni regolari, così funziona sia nel browser sia in Node.
+   */
+  function remoteContent(html) {
+    const src = String(html || '').replace(/<!--(?!\[if)[\s\S]*?-->/g, '');
+    const images = [];
+    const links = [];
+    const other = [];
+    const imgIdx = new Map();
+    const linkIdx = new Map();
+    const otherIdx = new Set();
+    const addOther = (url, source) => {
+      const u = String(url || '').trim();
+      if (!u || otherIdx.has(source + '|' + u)) return;
+      otherIdx.add(source + '|' + u);
+      other.push({ url: u, source, kind: urlKind(u), host: urlHost(u) });
+    };
+    const cssUrls = (css, source) => {
+      let m;
+      CSS_URL_RE.lastIndex = 0;
+      while ((m = CSS_URL_RE.exec(css || ''))) addOther(decodeEntities(m[1] || m[2] || m[3] || ''), source);
+    };
+
+    // link con il loro testo
+    const A_RE = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+    let m;
+    while ((m = A_RE.exec(src))) {
+      const a = parseAttrs(m[1]);
+      if (a.href === undefined) continue;
+      const inner = m[2];
+      let text = htmlToText(inner).replace(/\s+/g, ' ').trim();
+      if (!text && /<img\b/i.test(inner)) {
+        const alt = parseAttrs((inner.match(/<img\b([^>]*)>/i) || [])[1]).alt;
+        text = alt ? `[immagine: ${alt}]` : '[immagine]';
+      }
+      const key = a.href + '\u0000' + text;
+      if (linkIdx.has(key)) { linkIdx.get(key).count++; continue; }
+      const item = { href: a.href, text, kind: urlKind(a.href), host: urlHost(a.href), count: 1 };
+      linkIdx.set(key, item);
+      links.push(item);
+    }
+
+    // tutti gli altri tag
+    const TAG_RE = /<([a-z][\w:\-]*)\b([^>]*)>/gi;
+    while ((m = TAG_RE.exec(src))) {
+      const tag = m[1].toLowerCase();
+      const a = parseAttrs(m[2]);
+      if (tag === 'img') {
+        const s = a.src || '';
+        if (imgIdx.has(s)) { imgIdx.get(s).count++; continue; }
+        const item = { src: s, alt: a.alt || '', width: a.width || '', height: a.height || '', kind: urlKind(s), host: urlHost(s), count: 1 };
+        imgIdx.set(s, item);
+        images.push(item);
+        if (a.srcset) a.srcset.split(',').forEach(x => addOther(x.trim().split(/\s+/)[0], 'img srcset'));
+      } else if (tag === 'area' && a.href) {
+        addOther(a.href, 'area');
+      } else if (tag === 'link' && a.href) {
+        addOther(a.href, 'link ' + (a.rel || ''));
+      } else if (/^(iframe|video|audio|source|embed|script|input)$/.test(tag) && a.src) {
+        addOther(a.src, tag);
+      } else if (/^v:(imagedata|fill|image)$/.test(tag) && a.src) {
+        addOther(a.src, tag + ' (VML)');
+      }
+      if (a.background) addOther(a.background, `${tag} background`);
+      if (a.poster) addOther(a.poster, `${tag} poster`);
+      if (a.style) cssUrls(a.style, `${tag} style`);
+    }
+    const STYLE_RE = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+    while ((m = STYLE_RE.exec(src))) {
+      cssUrls(m[1], '<style>');
+      const IMPORT_RE = /@import\s+["']([^"']+)["']/gi;
+      let im;
+      while ((im = IMPORT_RE.exec(m[1]))) addOther(im[1], '@import');
+    }
+
+    const hosts = new Set();
+    images.forEach(x => x.host && hosts.add(x.host));
+    links.forEach(x => x.host && hosts.add(x.host));
+    other.forEach(x => x.host && hosts.add(x.host));
+    return { images, links, other, hosts: Array.from(hosts).sort() };
+  }
+
+  return { render, resolveValue, attrValue, htmlToText, escapeHtml, remoteContent, urlKind, urlHost };
 });

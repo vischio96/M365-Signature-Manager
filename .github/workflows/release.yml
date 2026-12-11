@@ -30,7 +30,10 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository_owner }}/m365-signature-manager
+          # nome attuale e nome precedente (m365-signature-manager), così le installazioni esistenti continuano ad aggiornarsi
+          images: |
+            ghcr.io/${{ github.repository_owner }}/email-signature-manager
+            ghcr.io/${{ github.repository_owner }}/m365-signature-manager
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

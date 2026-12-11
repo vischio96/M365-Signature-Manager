@@ -2,6 +2,28 @@
 
 Tutte le modifiche rilevanti del progetto. Il formato segue [Keep a Changelog](https://keepachangelog.com/it-IT/1.1.0/) e il [versionamento semantico](https://semver.org/lang/it/).
 
+## [2.0.0] - 2026-12-11
+
+Il progetto cambia nome: **M365 Signature Manager** diventa **Email Signature Manager** e gestisce le firme di più piattaforme.
+
+### Aggiunto
+- **Piattaforma del tenant**, scelta alla creazione:
+  - **Microsoft 365**: come prima (registrazione app Entra ID, certificato, Exchange Online).
+  - **Google Workspace**: utenti e attributi dalla Admin SDK Directory API e firme Gmail impostate con la Gmail API, tramite un account di servizio con delega a livello di dominio. Caricamento della chiave JSON (cifrata nel database), Client ID e ambiti pronti da copiare, verifica della connessione e guida passo passo.
+  - **Locale**: nessuna connessione. Utenti creati a mano o importati da CSV, con attributi liberi; la firma si compone con i template e si scarica in HTML.
+- **Logo della piattaforma** (Microsoft 365, Google Workspace, Locale) nella lista dei tenant, nella scheda del tenant e accanto al menu dei tenant in alto.
+- Sezione **Contenuti remoti** nel template e nel dettaglio utente: immagini con anteprima, dimensioni e testo alternativo, link con la loro destinazione, sfondi e altre risorse esterne, domini contattati. Gli URL con placeholder sono risolti per l'utente in anteprima e i problemi comuni sono segnalati (http, immagini non raggiungibili, percorsi relativi, immagini incorporate, testo alternativo mancante).
+- Tenant dimostrativi Google Workspace e locale in modalità `DEMO=true`, con un template di esempio con logo e link social.
+
+### Modificato
+- L'interfaccia si adatta alla piattaforma del tenant attivo: roaming signatures, opzioni *nuovi messaggi / risposte* e versione testo solo per Microsoft 365; sincronizzazione e scansione nascoste per i tenant locali.
+- Il menu dei tenant indica la piattaforma accanto al nome.
+- Nome del prodotto, repository (`vischio96/Email-Signature-Manager`) e immagine Docker (`ghcr.io/vischio96/email-signature-manager`). Le release vengono pubblicate anche con il vecchio nome dell'immagine, così le installazioni esistenti continuano ad aggiornarsi.
+- Documentazione aggiornata: piattaforme, guida Google Workspace, tenant locale, contenuti remoti e note per il passaggio al nuovo nome.
+
+### Corretto
+- Lo script degli screenshot funziona anche su Windows.
+
 ## [1.2.0] - 2026-12-09
 
 ### Aggiunto

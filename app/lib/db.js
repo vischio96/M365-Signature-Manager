@@ -121,6 +121,14 @@ const MIGRATIONS = [
   `
   ALTER TABLE mailboxes ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
   `,
+  // v3: piattaforma del tenant (Microsoft 365, Google Workspace, locale) e credenziali Google
+  `
+  ALTER TABLE tenants ADD COLUMN provider TEXT NOT NULL DEFAULT 'm365';
+  ALTER TABLE tenants ADD COLUMN gw_admin_email TEXT;
+  ALTER TABLE tenants ADD COLUMN gw_sa_enc TEXT;
+  ALTER TABLE tenants ADD COLUMN gw_sa_email TEXT;
+  ALTER TABLE tenants ADD COLUMN gw_client_id TEXT;
+  `,
 ];
 
 // node:sqlite non accetta undefined né boolean

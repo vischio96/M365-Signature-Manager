@@ -36,7 +36,7 @@ function generate(commonName, days = 730) {
     const crt = path.join(dir, 'cert.pem');
     const pfx = path.join(dir, 'cert.pfx');
     const password = crypto.randomBytes(24).toString('base64url');
-    const cn = String(commonName || 'M365 Signature Manager').replace(/[/=,+<>#;\\"]/g, ' ').slice(0, 60);
+    const cn = String(commonName || 'Email Signature Manager').replace(/[/=,+<>#;\\"]/g, ' ').slice(0, 60);
     await exec('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-days', String(days), '-nodes',
       '-keyout', key, '-out', crt, '-subj', `/CN=${cn}`]);
     await exec('openssl', ['pkcs12', '-export', '-out', pfx, '-inkey', key, '-in', crt, '-passout', 'env:MSM_PFX_PASS'], { MSM_PFX_PASS: password });

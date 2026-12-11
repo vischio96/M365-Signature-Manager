@@ -1,7 +1,7 @@
 'use strict';
 /*
  * Driver dimostrativo: simula un tenant con i personaggi fittizi dell'organizzazione di esempio "Contoso".
- * Usato con DEMO=true (prove, screenshot, valutazione) senza connettersi a Microsoft 365.
+ * Usato con DEMO=true (prove, screenshot, valutazione) senza connettersi a Microsoft 365 o Google Workspace.
  */
 
 const PEOPLE = [
@@ -70,10 +70,12 @@ function buildUsers() {
 
 const state = new Map();
 
-function tenantState(tenantId) {
+function tenantState(tenantId, provider = 'm365') {
   let s = state.get(tenantId);
   if (!s) {
-    s = { users: buildUsers(), signatures: new Map(), postponeRoaming: true };
+    // Google Workspace non ha caselle condivise
+    const users = buildUsers().filter(u => provider === 'm365' || u.type === 'UserMailbox');
+    s = { users, signatures: new Map(), postponeRoaming: true };
     state.set(tenantId, s);
   }
   return s;
@@ -82,8 +84,8 @@ function tenantState(tenantId) {
 const delay = ms => new Promise(r => setTimeout(r, ms));
 const clone = o => JSON.parse(JSON.stringify(o));
 
-function driver(tenantId) {
-  const s = tenantState(tenantId);
+function driver(tenantId, provider = 'm365') {
+  const s = tenantState(tenantId, provider);
   return {
     async getUsers() { await delay(200); return clone(s.users); },
     async getSignature(id) {
@@ -116,4 +118,4 @@ function mutate(tenantId, id, changes) {
   if (u) Object.assign(u.attributes, changes);
 }
 
-module.exports = { driver, mutate, DOMAIN };
+module.exports = { driver, mutate, buildUsers, DOMAIN };

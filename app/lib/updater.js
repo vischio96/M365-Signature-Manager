@@ -17,7 +17,7 @@ function compare(a, b) {
 let cache = null;
 
 function ghHeaders() {
-  const h = { 'User-Agent': 'm365-signature-manager', Accept: 'application/vnd.github+json' };
+  const h = { 'User-Agent': 'email-signature-manager', Accept: 'application/vnd.github+json' };
   if (config.GITHUB_TOKEN) h.Authorization = `Bearer ${config.GITHUB_TOKEN}`;
   return h;
 }

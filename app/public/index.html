@@ -3,15 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>M365 Signature Manager</title>
+  <title>Email Signature Manager</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">✉ Signature Manager <span id="appVersion" class="ver"></span></div>
-    <select id="tenantSelect" class="tenant-select" title="Tenant attivo · stato delle roaming signatures"></select>
+    <div class="brand">✉ Email Signature Manager <span id="appVersion" class="ver"></span></div>
+    <div class="tenant-pick">
+      <img id="tenantLogo" class="prov-logo hidden" alt="" width="18" height="18">
+      <select id="tenantSelect" class="tenant-select" title="Tenant attivo · piattaforma · stato delle roaming signatures"></select>
+    </div>
     <nav class="tabs">
       <button data-tab="users" class="active">Utenti</button>
       <button data-tab="overview">Panoramica</button>
@@ -30,10 +33,10 @@
   </header>
 
   <div id="demoBanner" class="banner info hidden">
-    <div><b>Modalità dimostrativa:</b> i dati del tenant “Contoso (demo)” sono fittizi e nessuna modifica raggiunge Microsoft 365.</div>
+    <div><b>Modalità dimostrativa:</b> i dati dei tenant dimostrativi sono fittizi e nessuna modifica raggiunge Microsoft 365 o Google Workspace.</div>
   </div>
   <div id="noTenantBanner" class="banner hidden">
-    <div><b>Nessun tenant configurato.</b> Aggiungi il primo tenant Microsoft 365 per iniziare.</div>
+    <div><b>Nessun tenant configurato.</b> Aggiungi il primo tenant (Microsoft 365, Google Workspace o locale) per iniziare.</div>
     <button id="goTenants" class="btn">Configura un tenant</button>
   </div>
   <div id="roamingBanner" class="banner hidden">
@@ -90,10 +93,16 @@
             <button id="btnDisableSel" class="link danger" title="Esclude le caselle selezionate da panoramica, invii massivi e pianificazioni">Disabilita</button>
             <button id="btnEnableSel" class="link" title="Riammette le caselle selezionate nella gestione delle firme">Abilita</button>
           </div>
-          <div class="row">
+          <div class="row remote-only">
             <button id="btnReloadUsers" class="btn" title="Rilegge utenti e attributi dal tenant (le modifiche agli attributi finiscono nello storico)">↻ Sincronizza utenti</button>
             <button id="btnScan" class="btn" title="Legge la firma delle caselle visibili">Scansiona firme</button>
           </div>
+          <div class="row local-only">
+            <button id="btnNewUser" class="btn primary" title="Crea un utente con i suoi attributi">+ Nuovo utente</button>
+            <button id="btnImportUsers" class="btn" title="Importa o aggiorna utenti da un file CSV (prima riga: nomi degli attributi, colonna Email obbligatoria)">Importa CSV…</button>
+            <input id="usersCsvFile" type="file" accept=".csv,text/csv" hidden>
+          </div>
+          <div class="small local-only"><button id="btnCsvSample" class="link">Scarica un CSV di esempio</button></div>
           <div id="usersSyncedAt" class="small muted"></div>
           <div id="scanProgress" class="progress hidden"><div class="bar"></div><span></span></div>
         </div>
@@ -111,14 +120,16 @@
             <div class="toolbar">
               <select id="udTemplate"><option value="">Carica da template…</option></select>
               <select id="udVersions"><option value="">Versioni precedenti…</option></select>
-              <button id="udReload" class="btn" title="Rilegge la firma dalla casella">↻ Rileggi</button>
+              <button id="udReload" class="btn remote-only" title="Rilegge la firma dalla casella">↻ Rileggi</button>
+              <button id="udEditUser" class="btn local-only" title="Modifica nome, tipo e attributi dell'utente">Modifica utente</button>
               <button id="udDownload" class="btn" title="Scarica la firma (placeholder risolti) come file .html">⬇ Scarica HTML</button>
               <button id="udToggleDisabled" class="btn danger-outline" title="Esclude la casella da panoramica, invii massivi e pianificazioni">Disabilita utente</button>
+              <button id="udDeleteUser" class="btn danger-outline local-only" title="Elimina l'utente dal tenant locale (lo storico resta)">Elimina utente</button>
             </div>
           </div>
           <div id="udDisabledNote" class="note hidden">
             <b>Utente disabilitato:</b> la casella è esclusa da panoramica, invii massivi e pianificazioni.
-            Puoi comunque modificarne la firma manualmente. L'account Microsoft 365 non viene modificato.
+            Puoi comunque modificarne la firma manualmente. L'account sulla piattaforma non viene modificato.
           </div>
           <div class="split">
             <div class="pane">
@@ -135,13 +146,19 @@
             </div>
           </div>
           <div class="actions">
-            <label><input type="checkbox" id="udAutoNew"> Aggiungi ai nuovi messaggi</label>
-            <label><input type="checkbox" id="udAutoReply"> Aggiungi a risposte/inoltri</label>
-            <label><input type="checkbox" id="udSetText" checked> Imposta anche la versione testo</label>
+            <label class="m365-only"><input type="checkbox" id="udAutoNew"> Aggiungi ai nuovi messaggi</label>
+            <label class="m365-only"><input type="checkbox" id="udAutoReply"> Aggiungi a risposte/inoltri</label>
+            <label class="m365-only"><input type="checkbox" id="udSetText" checked> Imposta anche la versione testo</label>
+            <span class="small muted google-only">Gmail usa la firma come predefinita per nuovi messaggi e risposte.</span>
+            <span class="small muted local-only">Tenant locale: la firma resta nell'app, scaricala con “⬇ Scarica HTML”.</span>
             <span class="spacer"></span>
             <button id="udClear" class="btn danger-outline">Rimuovi firma</button>
             <button id="udSave" class="btn primary">Carica sull'utente</button>
           </div>
+          <details class="card remote-card" id="udRemoteCard">
+            <summary class="card-head"><h3>Contenuti remoti</h3><span id="udRemoteSummary" class="muted small"></span></summary>
+            <div id="udRemote" class="remote"></div>
+          </details>
           <div class="card">
             <div class="card-head">
               <h3>Attributi utente</h3>
@@ -166,7 +183,7 @@
           <div class="toolbar">
             <input id="ovSearch" type="search" placeholder="Cerca…">
             <label><input type="checkbox" id="ovShowEmpty"> Mostra anche senza firma</label>
-            <button id="ovScan" class="btn primary">Scansiona tutte le caselle</button>
+            <button id="ovScan" class="btn primary remote-only">Scansiona tutte le caselle</button>
           </div>
         </div>
         <div id="ovProgress" class="progress hidden"><div class="bar"></div><span></span></div>
@@ -230,6 +247,15 @@
             </div>
             <div id="chips" class="chips"></div>
           </div>
+          <div class="card remote-card" id="tplRemoteCard">
+            <div class="card-head">
+              <h3>Contenuti remoti</h3>
+              <span id="tplRemoteSummary" class="muted small"></span>
+              <span class="spacer"></span>
+              <span class="muted small">Immagini, link e risorse esterne della firma · gli URL con placeholder sono risolti per l'utente in anteprima</span>
+            </div>
+            <div id="tplRemote" class="remote"></div>
+          </div>
           <div class="card">
             <div class="card-head"><h3>Invio massivo</h3><span class="muted small">usa il contenuto attuale dell'editor (anche se non salvato)</span></div>
             <div class="row wrap">
@@ -238,9 +264,9 @@
               <label><input type="radio" name="bulkTarget" value="all"> Tutte le caselle (<span id="cntAll">0</span>)</label>
             </div>
             <div class="row wrap">
-              <label><input type="checkbox" id="bkAutoNew" checked> Aggiungi ai nuovi messaggi</label>
-              <label><input type="checkbox" id="bkAutoReply"> Aggiungi a risposte/inoltri</label>
-              <label><input type="checkbox" id="bkSetText" checked> Imposta anche la versione testo</label>
+              <label class="m365-only"><input type="checkbox" id="bkAutoNew" checked> Aggiungi ai nuovi messaggi</label>
+              <label class="m365-only"><input type="checkbox" id="bkAutoReply"> Aggiungi a risposte/inoltri</label>
+              <label class="m365-only"><input type="checkbox" id="bkSetText" checked> Imposta anche la versione testo</label>
               <label><input type="checkbox" id="bkSkipMissing"> Salta utenti con placeholder vuoti</label>
             </div>
             <div class="row">
@@ -350,19 +376,62 @@
       </aside>
       <div class="content">
         <div id="tnEmpty" class="empty">Seleziona un tenant o creane uno nuovo.</div>
-        <div id="tnDetail" class="hidden narrow">
-          <div class="detail-head"><div><h2 id="tnTitle"></h2><div class="muted small" id="tnLastError"></div></div></div>
-          <div id="tnDemoNote" class="note hidden">Tenant dimostrativo: usa dati fittizi e non si connette a Microsoft 365.</div>
+        <div id="tnDetail" class="hidden narrow" data-prov="m365">
+          <div class="detail-head">
+            <div class="tn-title">
+              <img id="tnLogo" class="prov-logo lg" src="provider-m365.svg" alt="" width="34" height="34">
+              <div><h2 id="tnTitle"></h2><div class="muted small" id="tnProvLabel"></div><div class="muted small" id="tnLastError"></div></div>
+            </div>
+          </div>
+          <div id="tnDemoNote" class="note hidden">Tenant dimostrativo: usa dati fittizi e non si connette alla piattaforma.</div>
+          <div id="tnProvCard" class="card">
+            <h3>Piattaforma</h3>
+            <div class="prov-pick">
+              <label class="prov-opt"><input type="radio" name="tnProvider" value="m365" checked>
+                <img src="provider-m365.svg" alt="" width="32" height="32">
+                <span><b>Microsoft 365</b><small>Exchange Online: utenti e firme letti e scritti dal tenant, con registrazione app e certificato.</small></span></label>
+              <label class="prov-opt"><input type="radio" name="tnProvider" value="google">
+                <img src="provider-google.svg" alt="" width="32" height="32">
+                <span><b>Google Workspace</b><small>Gmail: utenti dalla Directory e firme impostate con un account di servizio e la delega a livello di dominio.</small></span></label>
+              <label class="prov-opt"><input type="radio" name="tnProvider" value="local">
+                <img src="provider-local.svg" alt="" width="32" height="32">
+                <span><b>Locale</b><small>Nessuna connessione: crei gli utenti a mano, componi la firma con i template e la scarichi in HTML.</small></span></label>
+            </div>
+            <p class="small muted">La piattaforma non si può cambiare dopo la creazione del tenant.</p>
+          </div>
           <div class="card">
             <h3>Dati del tenant</h3>
             <div class="form">
               <label>Nome visualizzato<input id="tnName" placeholder="Cliente S.p.A."></label>
-              <label>Dominio del tenant (organization)<input id="tnOrg" placeholder="cliente.onmicrosoft.com"></label>
-              <label>Application (client) ID della registrazione app<input id="tnAppId" placeholder="00000000-0000-0000-0000-000000000000"></label>
+              <label><span id="tnOrgLabel">Dominio del tenant (organization)</span><input id="tnOrg" placeholder="cliente.onmicrosoft.com"></label>
+              <label class="tn-m365">Application (client) ID della registrazione app<input id="tnAppId" placeholder="00000000-0000-0000-0000-000000000000"></label>
+              <label class="tn-google">Email dell'amministratore da impersonare (lettura della directory)<input id="tnGwAdmin" placeholder="admin@contoso.example" autocomplete="off"></label>
             </div>
             <div class="row end"><button id="tnSave" class="btn primary">Salva</button></div>
           </div>
-          <div id="tnCertCard" class="card">
+          <div id="tnLocalNote" class="card tn-local">
+            <h3>Tenant locale</h3>
+            <p class="small">Il tenant locale non si collega a nessun servizio. Nella scheda <b>Utenti</b> crei gli utenti a mano (o li importi da CSV) con i loro attributi,
+              nella scheda <b>Template</b> componi la firma con i placeholder e poi la <b>scarichi in HTML</b> per installarla nel client di posta.
+              Firme, attributi e modifiche restano comunque nello storico.</p>
+          </div>
+          <div id="tnGwCard" class="card tn-google">
+            <h3>Account di servizio Google</h3>
+            <p id="tnGwStatus" class="small"></p>
+            <div class="form">
+              <label>Client ID da autorizzare nella delega a livello di dominio
+                <span class="copy"><input id="tnGwClientId" readonly placeholder="(carica la chiave JSON)"><button class="btn small" data-copy="#tnGwClientId">Copia</button></span></label>
+              <label>Ambiti OAuth (separati da virgola, da incollare così come sono)
+                <span class="copy"><input id="tnGwScopes" readonly><button class="btn small" data-copy="#tnGwScopes">Copia</button></span></label>
+            </div>
+            <div class="props-sub">Carica la chiave JSON dell'account di servizio</div>
+            <div class="row wrap">
+              <input id="tnGwFile" type="file" accept=".json,application/json">
+              <button id="tnGwUpload" class="btn">Carica chiave</button>
+            </div>
+            <p class="small muted">La chiave viene cifrata nel database e non lascia mai il server.</p>
+          </div>
+          <div id="tnCertCard" class="card tn-m365">
             <h3>Certificato per l'autenticazione</h3>
             <p id="tnCertStatus" class="small"></p>
             <div class="row wrap">
@@ -376,12 +445,12 @@
               <button id="tnUpload" class="btn">Carica PFX</button>
             </div>
           </div>
-          <div id="tnTestCard" class="card">
+          <div id="tnTestCard" class="card tn-remote">
             <h3>Verifica connessione</h3>
             <div class="row"><button id="tnTest" class="btn primary">Verifica connessione</button><span id="tnTestResult" class="small"></span></div>
           </div>
-          <details class="card guide" open>
-            <summary><h3>Come preparare il tenant (una volta per tenant)</h3></summary>
+          <details class="card guide tn-m365" open>
+            <summary><h3>Come preparare il tenant Microsoft 365 (una volta per tenant)</h3></summary>
             <p class="small muted">Serve un account <b>Amministratore globale</b> (oppure <i>Amministratore applicazioni cloud</i> per i passaggi 1–3 e <i>Amministratore ruoli con privilegi</i> per il passaggio 4) nel tenant da collegare. Console: <a href="https://entra.microsoft.com" target="_blank" rel="noopener">entra.microsoft.com</a>.</p>
 
             <div class="step">
@@ -449,6 +518,68 @@
                   <li>Inserisci il dominio del tenant (es. <code>cliente.onmicrosoft.com</code>) e l'Application ID, poi premi <b>Salva</b>.</li>
                   <li>Premi <b>Verifica connessione</b>. Ruolo e permessi possono impiegare <b>da qualche minuto fino a circa 30 minuti</b> per diventare effettivi: se ricevi un errore di autorizzazione subito dopo l'assegnazione, aspetta e riprova.</li>
                 </ol>
+              </div>
+            </div>
+          </details>
+
+          <details class="card guide tn-google" open>
+            <summary><h3>Come preparare Google Workspace (una volta per dominio)</h3></summary>
+            <p class="small muted">Servono un <b>super amministratore</b> di Google Workspace (per la delega a livello di dominio) e un progetto in
+              <a href="https://console.cloud.google.com" target="_blank" rel="noopener">console.cloud.google.com</a>.
+              Le firme sono quelle di <b>Gmail sul web</b> (indirizzo principale di ogni utente), impostate con la Gmail API.</p>
+
+            <div class="step">
+              <div class="step-n">1</div>
+              <div>
+                <h4>Crea il progetto e abilita le API</h4>
+                <ol>
+                  <li>In Google Cloud Console crea un progetto (es. <code>signature-manager</code>) o scegline uno esistente.</li>
+                  <li><b>API e servizi › Libreria</b>: cerca e <b>abilita</b> <b>Admin SDK API</b> e <b>Gmail API</b>.</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-n">2</div>
+              <div>
+                <h4>Crea l'account di servizio e la chiave JSON</h4>
+                <ol>
+                  <li><b>IAM e amministrazione › Account di servizio › + Crea account di servizio</b>: nome ad esempio <code>signature-manager</code>. Non servono ruoli sul progetto: premi <b>Fine</b>.</li>
+                  <li>Apri l'account di servizio › scheda <b>Chiavi › Aggiungi chiave › Crea nuova chiave › JSON</b>. Il file viene scaricato.</li>
+                  <li>Qui sopra, in <i>Account di servizio Google</i>, carica il file JSON con <b>Carica chiave</b>.</li>
+                </ol>
+                <p class="small muted">Se la creazione della chiave è bloccata, l'organizzazione applica il criterio <code>iam.disableServiceAccountKeyCreation</code>:
+                  un amministratore dell'organizzazione Cloud deve disattivarlo per questo progetto (<b>IAM e amministrazione › Criteri dell'organizzazione</b>).</p>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-n">3</div>
+              <div>
+                <h4>Autorizza la delega a livello di dominio</h4>
+                <ol>
+                  <li>Apri <a href="https://admin.google.com" target="_blank" rel="noopener">admin.google.com</a> come super amministratore.</li>
+                  <li><b>Sicurezza › Accesso e controllo dei dati › Controlli API › Gestisci delega a livello di dominio › Aggiungi nuovo</b>.</li>
+                  <li><b>ID client</b>: il <i>Client ID</i> mostrato qui sopra (numerico, quello dell'account di servizio).</li>
+                  <li><b>Ambiti OAuth</b>: incolla gli ambiti mostrati qui sopra, separati da virgola:
+                    <br><code>https://www.googleapis.com/auth/admin.directory.user.readonly</code>
+                    <br><code>https://www.googleapis.com/auth/gmail.settings.basic</code></li>
+                  <li>Premi <b>Autorizza</b>.</li>
+                </ol>
+              </div>
+            </div>
+
+            <div class="step">
+              <div class="step-n">4</div>
+              <div>
+                <h4>Collega il dominio</h4>
+                <ol>
+                  <li>Inserisci il <b>dominio principale</b> e l'<b>email di un amministratore</b> che può leggere gli utenti della directory
+                    (super amministratore o ruolo con il privilegio <i>Utenti › Lettura</i>), poi premi <b>Salva</b>.</li>
+                  <li>Premi <b>Verifica connessione</b>. La delega può impiegare <b>da qualche minuto fino a 24 ore</b> per diventare effettiva: se ricevi <code>unauthorized_client</code>, aspetta e riprova.</li>
+                </ol>
+                <p class="small muted">Gli utenti sospesi o archiviati non vengono importati. Gli utenti senza Gmail attivo risultano in errore di lettura.
+                  L'app di Gmail per dispositivi mobili ha una firma propria, che questo metodo non modifica.</p>
               </div>
             </div>
           </details>
@@ -564,11 +695,11 @@
       </div>
       <div class="props-sub">Opzioni</div>
       <div class="row wrap">
-        <label><input type="checkbox" id="sc_refreshUsers"> Sincronizza gli attributi utente prima di applicare</label>
+        <label class="remote-only"><input type="checkbox" id="sc_refreshUsers"> Sincronizza gli attributi utente prima di applicare</label>
         <label><input type="checkbox" id="sc_onlyChanged"> Applica solo se la firma risultante è cambiata</label>
-        <label><input type="checkbox" id="sc_autoNew"> Aggiungi ai nuovi messaggi</label>
-        <label><input type="checkbox" id="sc_autoReply"> Aggiungi a risposte/inoltri</label>
-        <label><input type="checkbox" id="sc_setText"> Imposta anche la versione testo</label>
+        <label class="m365-only"><input type="checkbox" id="sc_autoNew"> Aggiungi ai nuovi messaggi</label>
+        <label class="m365-only"><input type="checkbox" id="sc_autoReply"> Aggiungi a risposte/inoltri</label>
+        <label class="m365-only"><input type="checkbox" id="sc_setText"> Imposta anche la versione testo</label>
         <label><input type="checkbox" id="sc_skipMissing"> Salta utenti con placeholder vuoti</label>
       </div>
       <label class="chk"><input type="checkbox" id="scEnabled"> Pianificazione attiva</label>
@@ -576,6 +707,25 @@
     <div class="row end">
       <button id="scCancel" class="btn">Annulla</button>
       <button id="scSave" class="btn primary">Salva</button>
+    </div>
+  </dialog>
+
+  <dialog id="dlgLocalUser" class="wide">
+    <h3 id="luTitle">Nuovo utente</h3>
+    <div class="form">
+      <div class="cols">
+        <label>Indirizzo email<input id="luEmail" type="email" placeholder="nome.cognome@contoso.example" autocomplete="off"></label>
+        <label>Nome visualizzato<input id="luName" placeholder="Nome Cognome (vuoto = Nome + Cognome)"></label>
+        <label>Tipo<select id="luType"><option value="UserMailbox">Utente</option><option value="SharedMailbox">Casella condivisa</option></select></label>
+      </div>
+      <div class="props-sub">Attributi <span class="muted small">· usabili nei template come <code>{{NomeAttributo}}</code></span></div>
+      <div class="lu-wrap"><table class="attrs lu-attrs"><thead><tr><th>Attributo</th><th>Valore</th><th></th></tr></thead><tbody id="luAttrs"></tbody></table></div>
+      <datalist id="luAttrNames"></datalist>
+      <div class="row"><button id="luAddAttr" class="btn small">+ Aggiungi attributo</button></div>
+    </div>
+    <div class="row end">
+      <button id="luCancel" class="btn">Annulla</button>
+      <button id="luSave" class="btn primary">Salva utente</button>
     </div>
   </dialog>
 

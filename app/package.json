@@ -1,7 +1,7 @@
 {
-  "name": "m365-signature-manager",
+  "name": "email-signature-manager",
   "private": true,
-  "description": "Gestione centralizzata delle firme di Outlook per tenant Microsoft 365 (multi-tenant, template, placeholder, pianificazioni, storico).",
+  "description": "Gestione centralizzata delle firme email per Microsoft 365, Google Workspace e utenti locali (multi-tenant, template, placeholder, pianificazioni, storico).",
   "main": "server.js",
   "scripts": {
     "start": "node launcher.js",

@@ -1,5 +1,5 @@
-# M365 Signature Manager
-# Node.js (web, API, scheduler, SQLite integrato) + PowerShell 7 con il modulo ExchangeOnlineManagement.
+# Email Signature Manager
+# Node.js (web, API, scheduler, SQLite integrato, API Google Workspace) + PowerShell 7 con il modulo ExchangeOnlineManagement (tenant Microsoft 365).
 FROM node:24-bookworm-slim
 
 ARG EXO_VERSION=""
